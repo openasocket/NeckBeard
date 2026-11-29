@@ -7,7 +7,7 @@
   "squad": "build",
   "pipelinePriority": 40,
   "storeFile": ".neckbeard.json",
-  "wireEnvelope": "[NECKBEARD-GATE]",
+  "wireEnvelope": "[NECKBEARD-DONE]",
   "alterEgos": [
     {
       "id": "larry",

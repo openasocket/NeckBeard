@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+
+const { migrateCodexConfig } = require('./codex-config');
 // Cross-platform (Windows, macOS, Linux) auto-discovery installer & updater for NeckBeard.
 // Finds all installed local AI coding agent harnesses compatible with NeckBeard (Claude Code,
 // Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi, Oh My Pi, OpenCode,
@@ -17,6 +19,11 @@ const {
   getPresenceLogPath,
   validatePersonaDescriptor,
 } = require('../hooks/ensemble');
+const {
+  normalizeToolingMode,
+  resolveToolingInstallOptions,
+  persistToolingConfig,
+} = require('../hooks/tooling');
 
 const ROOT = path.resolve(__dirname, '..');
 const REPO_SLUG = 'openasocket/NeckBeard';
@@ -229,7 +236,8 @@ function syncClaudeCode(binPath, home, version, commitSha, opts) {
 }
 
 function syncCodex(binPath, home, version, opts) {
-  const codexRoot = path.join(home, '.codex');
+  migrateCodexConfig({ home, env: opts.env, binary: binPath, dryRun: opts.dryRun });
+  const codexRoot = opts.env.CODEX_HOME || path.join(home, '.codex');
   const hasDir = fs.existsSync(codexRoot);
   if (!binPath && !hasDir) return { harness: 'OpenAI Codex', detected: false, action: 'skipped (not installed)' };
   if (opts.dryRun) {
@@ -581,12 +589,78 @@ function registerPersonaPresence(options = {}) {
   };
 }
 
+function parseCliArgs(argv = []) {
+  const opts = {
+    dryRun: false,
+    removePonytail: true,
+    autoPull: true,
+    json: false,
+    help: false,
+    sloptimizeMode: undefined,
+    graphNavigationMode: undefined,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = String(argv[i]);
+    if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--keep-ponytail') opts.removePonytail = false;
+    else if (arg === '--json') opts.json = true;
+    else if (arg === '--no-pull') opts.autoPull = false;
+    else if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg === '--sloptimize') opts.sloptimizeMode = 'enabled';
+    else if (arg === '--no-sloptimize') opts.sloptimizeMode = 'disabled';
+    else if (arg.startsWith('--sloptimize=')) {
+      opts.sloptimizeMode = normalizeToolingMode(
+        arg.slice('--sloptimize='.length),
+        '--sloptimize',
+        { requireValue: true }
+      );
+    } else if (arg === '--graph-nav') opts.graphNavigationMode = 'enabled';
+    else if (arg === '--no-graph-nav') opts.graphNavigationMode = 'disabled';
+    else if (arg.startsWith('--graph-nav=')) {
+      opts.graphNavigationMode = normalizeToolingMode(
+        arg.slice('--graph-nav='.length),
+        '--graph-nav',
+        { requireValue: true }
+      );
+    } else {
+      throw new Error(`Unknown installer option: ${arg.slice(0, 80)}`);
+    }
+  }
+  return opts;
+}
+
+function formatUsage() {
+  return [
+    'Usage: node scripts/install-all.js [options]',
+    '',
+    'Options:',
+    '  --dry-run                         Inspect detected harnesses and tooling without writing files',
+    '  --keep-ponytail                   Keep legacy ponytail@ponytail enabled if installed',
+    '  --no-pull                         Skip git pull --ff-only before syncing',
+    '  --sloptimize[=auto|enabled|disabled]  Configure SlopTimize (st) token savings (default: env or auto)',
+    '  --no-sloptimize                   Disable SlopTimize (st) shell prefixing',
+    '  --graph-nav[=auto|enabled|disabled]   Configure RustyGraphify graph navigation (default: env or auto)',
+    '  --no-graph-nav                    Disable RustyGraphify graph navigation',
+    '  --json                            Emit machine-readable JSON output',
+    '  -h, --help                        Show this help message',
+  ].join('\n');
+}
+
 function syncAllHarnesses(options = {}) {
   const env = options.env || process.env;
   const dryRun = Boolean(options.dryRun);
   const removePonytail = options.removePonytail !== false;
   const autoPull = options.autoPull !== false && !dryRun;
   const home = getHomeDir(env);
+
+  const toolingResolved = resolveToolingInstallOptions(
+    {
+      sloptimizeMode: options.sloptimizeMode,
+      graphNavigationMode: options.graphNavigationMode,
+    },
+    env
+  );
 
   const gitBin = findBinaryOnPath('git', env);
   if (autoPull && gitBin && fs.existsSync(path.join(ROOT, '.git'))) {
@@ -625,6 +699,7 @@ function syncAllHarnesses(options = {}) {
   ];
 
   const presence = registerPersonaPresence({ env, dryRun });
+  const tooling = persistToolingConfig(toolingResolved, env, { dryRun });
 
   let dashboardFile = '';
   if (!dryRun && !options.skipDashboard) {
@@ -641,6 +716,7 @@ function syncAllHarnesses(options = {}) {
     dryRun,
     dashboardFile,
     presence,
+    tooling,
     results,
   };
 }
@@ -661,6 +737,10 @@ function formatSyncReport(report) {
   if (report.presence && report.presence.targetPath) {
     lines.push(`  Crew Registry     : ${report.presence.action}`);
   }
+  if (report.tooling && report.tooling.tooling) {
+    const t = report.tooling.tooling;
+    lines.push(`  Tooling Policy    : sloptimize=${t.sloptimize}, graph-nav=${t.graphNavigation} (${report.tooling.action})`);
+  }
   if (report.dashboardFile) {
     lines.push(`  Command Center    : ${report.dashboardFile}`);
   }
@@ -668,13 +748,26 @@ function formatSyncReport(report) {
 }
 
 if (require.main === module) {
-  const args = process.argv.slice(2);
-  const dryRun = args.includes('--dry-run');
-  const keepPonytail = args.includes('--keep-ponytail');
-  const asJson = args.includes('--json');
+  let cliOpts;
+  try {
+    cliOpts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`Error: ${err.message}\n`);
+    process.exit(1);
+  }
+  if (cliOpts.help) {
+    process.stdout.write(formatUsage() + '\n');
+    process.exit(0);
+  }
 
-  const report = syncAllHarnesses({ dryRun, removePonytail: !keepPonytail });
-  if (asJson) {
+  let report;
+  try {
+    report = syncAllHarnesses(cliOpts);
+  } catch (err) {
+    process.stderr.write(`Error: ${err.message}\n`);
+    process.exit(1);
+  }
+  if (cliOpts.json) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } else {
     process.stdout.write(formatSyncReport(report) + '\n');
@@ -686,6 +779,10 @@ module.exports = {
   mergeCursorHooksJson,
   findBinaryOnPath,
   mergeGrokEnabledPluginsToml,
+  parseCliArgs,
+  normalizeToolingMode,
+  resolveToolingInstallOptions,
+  persistToolingConfig,
   registerPersonaPresence,
   syncAllHarnesses,
   formatSyncReport,

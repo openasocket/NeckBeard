@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const PITCH = 'Smallest change that is correct, safe at the boundary it crosses, fast and scalable at a named load, simple for the end user, and finished.';
@@ -346,4 +347,126 @@ test('shared description pitch across manifests, README, and hooks/lib.js', () =
 
   const lib = readText('hooks/lib.js');
   assert.ok(lib.includes('Switch with /neckbeard, $neckbeard, or @neckbeard, then lite, full, paranoid, or off.'));
+});
+
+test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt bloat, no hardcoded local paths, and .gitignore protection', () => {
+  const agents = readText('AGENTS.md');
+  const skill = readText('skills/neckbeard/SKILL.md');
+
+  // (a) Standalone instructions include the compact (<= 4 lines each) validate-environment-first lazy-load contracts
+  const requiredGraphTokens = [
+    'command -v st rustygraphify',
+    'test -f rustygraphify-out/graph.json',
+    'st graph stats',
+    'graph-navigation.md',
+    '$CREW_GRAPH_NAVIGATION_PROMPT',
+    'executiveModel.graphNavigationPromptPath',
+    '$CREW_CONFIG_DIR/registry.json',
+  ];
+  const requiredSloptimizeTokens = [
+    'CREW_SLOPTIMIZE_MODE',
+    'ST_DISABLED',
+    'command -v st',
+    'sloptimize.md',
+    '$CREW_SLOPTIMIZE_PROMPT',
+    'executiveModel.sloptimizePromptPath',
+    '$CREW_CONFIG_DIR/registry.json',
+  ];
+
+  for (const [label, content] of [['AGENTS.md', agents], ['skills/neckbeard/SKILL.md', skill]]) {
+    const pointerLines = content
+      .split('\n')
+      .filter((line) => /Graph nav|graph-navigation\.md|CREW_GRAPH_NAVIGATION_PROMPT/.test(line));
+    assert.ok(pointerLines.length >= 1 && pointerLines.length <= 4, `${label} graph-nav pointer must be 1..4 lines, got ${pointerLines.length}`);
+
+    const pointerText = pointerLines.join('\n');
+    for (const token of requiredGraphTokens) {
+      assert.ok(pointerText.includes(token), `${label} graph-nav pointer missing required token: ${token}`);
+    }
+    assert.match(pointerText, /non-code/i, `${label} graph-nav pointer must explicitly skip non-code work`);
+    assert.match(pointerText, /unconfigured/i, `${label} graph-nav pointer must explicitly skip unconfigured repos`);
+    assert.match(pointerText, /skip cleanly/i, `${label} graph-nav pointer must explicitly skip cleanly when inactive`);
+
+    const stLines = content
+      .split('\n')
+      .filter((line) => /SlopTimize|sloptimize\.md|CREW_SLOPTIMIZE_PROMPT/.test(line));
+    assert.ok(stLines.length >= 1 && stLines.length <= 4, `${label} sloptimize pointer must be 1..4 lines, got ${stLines.length}`);
+
+    const stText = stLines.join('\n');
+    for (const token of requiredSloptimizeTokens) {
+      assert.ok(stText.includes(token), `${label} sloptimize pointer missing required token: ${token}`);
+    }
+    assert.match(stText, /disabled/i, `${label} sloptimize pointer must honor disabled opt-out`);
+    assert.match(stText, /ordinary/i, `${label} sloptimize pointer must fall back to ordinary commands when inactive`);
+  }
+
+  // (b) Zero eager full-guide prompt bloat and zero hardcoded local user paths in committed files
+  const eagerBloatPatterns = [
+    /##\s*2\.\s*Tool Routing/i,
+    /##\s*2\.\s*Everyday Usage/i,
+    /st rustygraphify query --graph/i,
+    /st rustygraphify explain --graph/i,
+    /st rustygraphify scan --update/i,
+    /st tee --key/i,
+    /--budget\s+600/,
+    /ST_GRAPH_BENCHMARK_SAMPLE/,
+  ];
+
+  const instructionFiles = [
+    'AGENTS.md',
+    'skills/neckbeard/SKILL.md',
+    'skills/neckbeard-review/SKILL.md',
+    'skills/neckbeard-audit/SKILL.md',
+    'skills/neckbeard-debt/SKILL.md',
+    'skills/neckbeard-gain/SKILL.md',
+    'skills/neckbeard-map/SKILL.md',
+    'skills/neckbeard-memory/SKILL.md',
+    'agents/neckbeard.md',
+    'agents/neckbeard-reviewer.md',
+    'rules/neckbeard.mdc',
+    '.github/copilot-instructions.md',
+  ];
+  const strictLocalHomeRe = /\/(?:Users|home)\/|[A-Za-z]:\\Users\\/i;
+  const concreteUserPathRe = /\/(?:Users|home)\/[A-Za-z0-9._-]+\/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\/i;
+
+  for (const rel of instructionFiles) {
+    const text = readText(rel);
+    for (const bloatRe of eagerBloatPatterns) {
+      assert.ok(!bloatRe.test(text), `${rel} must not inline eager full graph-navigation guide (${bloatRe})`);
+    }
+    assert.ok(!strictLocalHomeRe.test(text), `${rel} must not contain hardcoded local home paths`);
+    assert.ok(!text.includes('dev-' + 'shit'), `${rel} must not contain local workspace paths`);
+  }
+
+  // Hostile-input self-check: verify detectors fail closed on eager guide bloat and local user paths
+  const hostileEagerBloat = 'st rustygraphify query --graph "$graph" --budget 600 SYMBOL';
+  const hostileLocalPath = `${'/' + 'Users'}/alice/Crew/prompts/graph-navigation.md`;
+  assert.ok(eagerBloatPatterns.some((re) => re.test(hostileEagerBloat)), 'bloat detector must catch eager guide snippets');
+  assert.ok(strictLocalHomeRe.test(hostileLocalPath), 'strict path detector must catch local home paths');
+  assert.ok(concreteUserPathRe.test(hostileLocalPath), 'concrete path detector must catch local user paths');
+
+  // Verify all tracked non-test, non-binary committed files have zero hardcoded local user paths
+  const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })
+    .split('\n')
+    .map((s) => s.trim())
+    .filter((f) => f && !f.startsWith('test/') && !/\.(png|jpg|jpeg|gif|svg|ico|webp|pdf)$/i.test(f));
+  for (const rel of tracked) {
+    const abs = p(rel);
+    if (!fs.existsSync(abs)) continue;
+    const text = fs.readFileSync(abs, 'utf8');
+    assert.ok(!concreteUserPathRe.test(text), `${rel} must not contain hardcoded local user paths`);
+    assert.ok(!text.includes('dev-' + 'shit'), `${rel} must not contain local workspace paths`);
+  }
+
+  // (c) .gitignore protects /rustygraphify-out/
+  const gitignoreLines = readText('.gitignore')
+    .split(/\r?\n/)
+    .map((l) => l.trim());
+  assert.ok(gitignoreLines.includes('/rustygraphify-out/'), '.gitignore must include /rustygraphify-out/');
+
+  const ignored = execFileSync('git', ['check-ignore', '--no-index', 'rustygraphify-out/graph.json'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  }).trim();
+  assert.strictEqual(ignored, 'rustygraphify-out/graph.json');
 });

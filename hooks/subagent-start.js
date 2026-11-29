@@ -17,6 +17,7 @@ const {
 const { ensureFreshBoundaryMap, formatProjectContext } = require('./surface');
 const { hasVibes, formatVibesContext } = require('./vibes');
 const { formatCompactMemoryDigest } = require('./memory');
+const { resolveToolingRuntime, formatToolingContext } = require('./tooling');
 
 (async () => {
   if (process.env.NECKBEARD_SUBAGENTS === '0') return;
@@ -66,6 +67,10 @@ const { formatCompactMemoryDigest } = require('./memory');
   try {
     const memDigest = formatCompactMemoryDigest({}, process.env);
     if (memDigest) text += '\n\n' + memDigest;
+  } catch { /* best-effort */ }
+  try {
+    const toolingCtx = formatToolingContext(resolveToolingRuntime(cwd, process.env));
+    if (toolingCtx) text += '\n\n' + toolingCtx;
   } catch { /* best-effort */ }
 
   emitContext('SubagentStart', text);

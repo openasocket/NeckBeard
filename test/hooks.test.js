@@ -48,7 +48,7 @@ function run(hook, input, env = {}) {
 }
 
 function tmpState() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'nb-test-'));
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nb-test-')));
 }
 
 test('finds high-confidence secrets and names no value', () => {

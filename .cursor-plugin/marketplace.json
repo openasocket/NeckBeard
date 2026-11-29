@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Smallest change that is correct, safe at the boundary it crosses, fast and scalable at a named load, simple for the end user, and finished.",
-    "version": "0.3.8"
+    "version": "0.3.10"
   },
   "plugins": [
     {

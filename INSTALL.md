@@ -20,6 +20,8 @@ node scripts/install-all.js
 Flags:
 - `node scripts/install-all.js --dry-run` — Inspect which agent harnesses are detected on your system without making changes.
 - `node scripts/install-all.js --keep-ponytail` — Keep `ponytail@ponytail` enabled alongside NeckBeard if both are installed.
+- `node scripts/install-all.js --sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token savings (defaults to `CREW_SLOPTIMIZE_MODE` or `auto`, persisted to `~/.config/neckbeard/config.json`).
+- `node scripts/install-all.js --graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure RustyGraphify graph navigation (defaults to `CREW_GRAPH_NAVIGATION_MODE` or `auto`, persisted to `~/.config/neckbeard/config.json`).
 - `node scripts/install-all.js --json` — Emit machine-readable JSON output.
 
 ## Claude Code
@@ -134,3 +136,6 @@ No configuration file is required. Optional environment variables and user confi
 | `NECKBEARD_SURFACE=1` | `0` (off) | Opts into the regex attack-surface file map on `SessionStart`. |
 | `NECKBEARD_SUBAGENTS=0` | `1` (on) | Disables injecting the ruleset into subagents on `SubagentStart`. |
 | `NECKBEARD_GUARD=0` | `1` (on) | Disables the `PreToolUse` secret and unsafe-command guard. |
+| `CREW_SLOPTIMIZE_MODE` | `auto` | Tri-state SlopTimize (`st`) policy (`auto`, `enabled`, `disabled`); inherited by `scripts/install-all.js` and standalone hooks. |
+| `CREW_GRAPH_NAVIGATION_MODE` | `auto` | Tri-state RustyGraphify graph-navigation policy (`auto`, `enabled`, `disabled`); inherited by `scripts/install-all.js` and standalone hooks. |
+| `ST_DISABLED=1` | unset | Forces clean SlopTimize opt-out (ordinary shell commands, zero `st` prefixing). |

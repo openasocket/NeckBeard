@@ -1,4 +1,5 @@
 .DS_Store
 .maestro/
 .sloptimize/
+/rustygraphify-out/
 node_modules/

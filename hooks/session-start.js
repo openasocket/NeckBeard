@@ -19,6 +19,7 @@ const {
 const { ensureFreshBoundaryMap, formatProjectContext } = require('./surface');
 const { hasVibes, formatVibesContext } = require('./vibes');
 const { formatCompactMemoryDigest } = require('./memory');
+const { resolveToolingRuntime, formatToolingContext } = require('./tooling');
 
 function buildFullNeckbeardContext(input = {}, env = process.env, ensembleInfoOverride = null, levelOverride = null) {
   const safeInput = input || {};
@@ -46,6 +47,11 @@ function buildFullNeckbeardContext(input = {}, env = process.env, ensembleInfoOv
   try {
     const memDigest = formatCompactMemoryDigest({}, safeEnv);
     if (memDigest) text += '\n\n' + memDigest;
+  } catch { /* best-effort */ }
+
+  try {
+    const toolingCtx = formatToolingContext(resolveToolingRuntime(cwd, safeEnv));
+    if (toolingCtx) text += '\n\n' + toolingCtx;
   } catch { /* best-effort */ }
 
   if (safeEnv.NECKBEARD_SURFACE === '1') {

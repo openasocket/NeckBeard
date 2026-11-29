@@ -94,7 +94,7 @@ test('crew-persona.json matches §4.5 locked schema, skills directory, and packa
   assert.strictEqual(persona.squad, 'build');
   assert.strictEqual(persona.pipelinePriority, 40);
   assert.strictEqual(persona.storeFile, '.neckbeard.json');
-  assert.strictEqual(persona.wireEnvelope, '[NECKBEARD-GATE]');
+  assert.strictEqual(persona.wireEnvelope, '[NECKBEARD-DONE]');
   assert.deepStrictEqual(persona.alterEgos, [
     { id: 'larry', name: 'Ashy Larry' },
     { id: 'lari', name: 'Ashy Lari' },

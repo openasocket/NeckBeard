@@ -62,7 +62,7 @@ codex plugin marketplace add openasocket/NeckBeard
 codex plugin add neckbeard@neckbeard
 ```
 
-Codex loads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), registers the five skills (`$neckbeard`, `$neckbeard-review`, `$neckbeard-audit`, `$neckbeard-debt`, `$neckbeard-gain`), and loads [`hooks/claude-hooks.json`](hooks/claude-hooks.json) for session activation and `$neckbeard` commands.
+Codex loads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), registers every skill under `skills/`, and loads [`hooks/claude-hooks.json`](hooks/claude-hooks.json) for session activation and `$neckbeard` commands.
 
 ## GitHub Copilot CLI
 
@@ -71,7 +71,7 @@ copilot plugin marketplace add openasocket/NeckBeard
 copilot plugin install neckbeard@neckbeard
 ```
 
-Copilot CLI loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (which registers the five skills in `skills/` without hooks) and reads [`AGENTS.md`](AGENTS.md) / [`.github/copilot-instructions.md`](.github/copilot-instructions.md).
+Copilot CLI loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (which registers every skill in `skills/` without hooks) and reads [`AGENTS.md`](AGENTS.md) / [`.github/copilot-instructions.md`](.github/copilot-instructions.md).
 
 ## Antigravity CLI & Antigravity IDE
 
@@ -79,7 +79,7 @@ Copilot CLI loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (wh
 agy plugin install https://github.com/openasocket/NeckBeard
 ```
 
-- **Antigravity CLI:** reads the root [`plugin.json`](plugin.json) and loads the five skills (`neckbeard`, `neckbeard-review`, `neckbeard-audit`, `neckbeard-debt`, `neckbeard-gain`) without hooks.
+- **Antigravity CLI:** reads the root [`plugin.json`](plugin.json) and loads every skill under `skills/` without hooks.
 - **Antigravity IDE & GitHub Copilot Editor:** automatically read [`AGENTS.md`](AGENTS.md) (and [`.github/copilot-instructions.md`](.github/copilot-instructions.md)) from the open project root.
 
 ## Grok CLI / Grok Build
@@ -95,15 +95,15 @@ Plugins in Grok are disabled by default after installation. Enable `neckbeard` i
 enabled = ["neckbeard"]
 ```
 
-Start a new session (or reload plugins) and verify with `grok inspect`. Grok loads [`.grok-plugin/marketplace.json`](.grok-plugin/marketplace.json) (`source: "./skills"`), registering `/neckbeard`, `/neckbeard-review`, `/neckbeard-audit`, `/neckbeard-debt`, and `/neckbeard-gain`. For always-on workspace rules without explicit skill invocation, copy [`AGENTS.md`](AGENTS.md) into your project root.
+Start a new session (or reload plugins) and verify with `grok inspect`. Grok loads [`.grok-plugin/marketplace.json`](.grok-plugin/marketplace.json) (`source: "./skills"`), registering `/neckbeard`, `/neckbeard-review`, `/neckbeard-audit`, `/neckbeard-rerun`, `/neckbeard-debt`, `/neckbeard-gain`, `/neckbeard-map`, and `/neckbeard-memory`. For always-on workspace rules without explicit skill invocation, copy [`AGENTS.md`](AGENTS.md) into your project root.
 
 ## Pi (`pi`) & Oh My Pi (`omp`)
 
-Pi and Oh My Pi read the `"pi"` entry in [`package.json`](package.json) ([`pi-extension/index.js`](pi-extension/index.js)), which renders a live TUI status bar (`● 🧔 neckbeard: 🛡️ FULL`), injects the active ruleset + `.neckbeard.json` load/boundary map + `.ai-audit/` VIBES summary on every turn, and registers `/neckbeard`, `/neckbeard-review`, `/neckbeard-audit`, `/neckbeard-debt`, and `/neckbeard-gain`.
+Pi and Oh My Pi read the `"pi"` entry in [`package.json`](package.json) ([`pi-extension/index.js`](pi-extension/index.js)), which renders a live TUI status bar (`● 🧔 neckbeard: 🛡️ FULL`), injects the active ruleset + `.neckbeard.json` load/boundary map + `.ai-audit/` VIBES summary on every turn, and registers `/neckbeard`, `/neckbeard-review`, `/neckbeard-audit`, `/neckbeard-rerun`, `/neckbeard-debt`, `/neckbeard-gain`, `/neckbeard-map`, and `/neckbeard-memory`.
 
 ## OpenCode & Kilo Code
 
-Reference [`.opencode/plugins/neckbeard.mjs`](.opencode/plugins/neckbeard.mjs) in your `opencode.json` or `kilo.jsonc` `plugins` array to inject the active ruleset, load target, and trust-boundary map every turn and register the five skills.
+Reference [`.opencode/plugins/neckbeard.mjs`](.opencode/plugins/neckbeard.mjs) in your `opencode.json` or `kilo.jsonc` `plugins` array to inject the active ruleset, load target, and trust-boundary map every turn and register every skill under `skills/`.
 
 ## Gemini CLI
 

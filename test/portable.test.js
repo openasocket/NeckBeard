@@ -26,15 +26,22 @@ test('hook file split and host adapter manifests', () => {
 
   const claudePlugin = readJson('.claude-plugin/plugin.json');
   const codexPlugin = readJson('.codex-plugin/plugin.json');
+  const pkg = readJson('package.json');
   assert.ok(Array.isArray(claudePlugin.hooks) && claudePlugin.hooks.some((h) => h.includes('hooks/claude-hooks.json')));
-  assert.ok(typeof codexPlugin.hooks === 'string' && codexPlugin.hooks.includes('hooks/claude-hooks.json'));
+  assert.strictEqual('hooks' in codexPlugin, false, '.codex-plugin/plugin.json must not declare dead hooks field');
+  assert.strictEqual(fs.existsSync(p('skills/plugin.json')), false, 'stray skills/plugin.json must not exist');
 
-  for (const manifest of ['plugin.json', 'skills/plugin.json', '.github/plugin/plugin.json']) {
+  for (const manifest of ['plugin.json', '.github/plugin/plugin.json']) {
     assert.strictEqual('hooks' in readJson(manifest), false, `${manifest} must not have a hooks key`);
   }
 
+  const rootPlugin = readJson('plugin.json');
+  assert.strictEqual(rootPlugin.version, pkg.version);
+  assert.strictEqual(rootPlugin.skills, './skills');
+  assert.strictEqual(rootPlugin.agents, './agents');
+
   const grokMarketplace = readJson('.grok-plugin/marketplace.json');
-  assert.strictEqual(grokMarketplace.plugins[0].source, './skills');
+  assert.strictEqual(grokMarketplace.plugins[0].source, './');
 
   const geminiExt = readJson('gemini-extension.json');
   assert.strictEqual(geminiExt.contextFileName, 'AGENTS.md');
@@ -51,6 +58,7 @@ test('skill directory layout', () => {
     'skills/neckbeard/SKILL.md',
     'skills/neckbeard-review/SKILL.md',
     'skills/neckbeard-audit/SKILL.md',
+    'skills/neckbeard-rerun/SKILL.md',
     'skills/neckbeard-debt/SKILL.md',
     'skills/neckbeard-gain/SKILL.md',
     'skills/neckbeard-map/SKILL.md',
@@ -64,6 +72,7 @@ test('skill directory layout', () => {
     'hooks/band/dashboard.ts',
     'hooks/band-import.js',
     'hooks/audit-plan.js',
+    'hooks/rerun-plan.js',
     'hooks/memory.js',
     'hooks/vibes.js',
     'scripts/install-all.js',
@@ -226,6 +235,7 @@ test('core ruleset parity, line limits, required sentences, and forbidden terms'
     'AGENTS.md',
     'skills/neckbeard-review/SKILL.md',
     'skills/neckbeard-audit/SKILL.md',
+    'skills/neckbeard-rerun/SKILL.md',
   ]) {
     const content = readText(file);
     for (const term of forbidden) {
@@ -292,6 +302,24 @@ test('review, audit, and copilot instructions content', () => {
   assert.match(audit, /Medium \(`81/);
   assert.match(audit, /Massive \(`> 500`/);
   assert.match(audit, /chunk guardrail/i);
+  assert.match(audit, /\/neckbeard-rerun/);
+  assert.match(audit, /Not a rerun/);
+  assert.ok(audit.includes('Audit commit:'));
+  assert.ok(audit.includes('Audit tree:'));
+  assert.ok(audit.includes('Audit dirty:'));
+
+  const rerun = readText('skills/neckbeard-rerun/SKILL.md');
+  assert.ok(rerun.trimEnd().split('\n').length <= 90, 'neckbeard-rerun must be <= 90 lines');
+  assert.ok(rerun.includes('skills/neckbeard/SKILL.md'));
+  assert.ok(rerun.includes('hooks/rerun-plan.js'));
+  assert.ok(rerun.includes('not a complete audit') || rerun.includes('not `/neckbeard-audit complete`'));
+  assert.match(rerun, /Coverage/);
+  assert.match(rerun, /Compliance/);
+  assert.ok(rerun.includes('unproven'));
+  assert.ok(rerun.includes('Must fix'));
+  assert.ok(rerun.includes('Should fix'));
+  assert.ok(rerun.includes('doc-papered'));
+  assert.match(rerun, /Do not recompute `E_patch`/);
 
   const mapSkill = readText('skills/neckbeard-map/SKILL.md');
   assert.ok(mapSkill.includes('20,000'));
@@ -317,7 +345,6 @@ test('shared description pitch across manifests, README, and hooks/lib.js', () =
   assert.strictEqual(readJson('.codex-plugin/plugin.json').description, PITCH);
   assert.strictEqual(readJson('.github/plugin/plugin.json').description, PITCH);
   assert.strictEqual(readJson('plugin.json').description, PITCH);
-  assert.strictEqual(readJson('skills/plugin.json').description, PITCH);
   assert.strictEqual(readJson('gemini-extension.json').description, PITCH);
   assert.strictEqual(readJson('.grok-plugin/marketplace.json').plugins[0].description, PITCH);
 
@@ -417,6 +444,7 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
     'skills/neckbeard/SKILL.md',
     'skills/neckbeard-review/SKILL.md',
     'skills/neckbeard-audit/SKILL.md',
+    'skills/neckbeard-rerun/SKILL.md',
     'skills/neckbeard-debt/SKILL.md',
     'skills/neckbeard-gain/SKILL.md',
     'skills/neckbeard-map/SKILL.md',

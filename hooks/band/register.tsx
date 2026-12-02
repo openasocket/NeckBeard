@@ -33,7 +33,7 @@ import {
   toWorkspaceRelativePath,
   upsertJsonlLedger,
 } from './analyzer'
-import type { NeckbeardHudState } from './types'
+import type { GateTestStatus, NeckbeardHudState } from './types'
 
 const SUPPORTED_LEVELS = ['off', 'lite', 'full', 'paranoid']
 
@@ -474,19 +474,22 @@ export const register: Register = (on) => {
       (sink) => !priorSinks.has(sink) && !baselineBoundaries.has(sink)
     )
 
-    await update($, hudAtom, (s) => ({
-      ...s,
-      reusedSymbols: mergeUnique(s.reusedSymbols, impact.reusedSymbols),
-      createdSymbols: mergeUnique(s.createdSymbols, impact.createdSymbols),
-      deletedSymbols: mergeUnique(s.deletedSymbols, impact.deletedSymbols),
-      linesInserted: s.linesInserted + impact.linesInserted,
-      linesDeleted: s.linesDeleted + impact.linesDeleted,
-      unreviewedBoundaries: mergeUnique(s.unreviewedBoundaries, newBoundarySinks),
-      testStatus:
+    await update($, hudAtom, (s): NeckbeardHudState => {
+      const nextTestStatus: GateTestStatus =
         isTrackedCodeFile(targetPath) && s.testStatus.verdict !== 'untested'
           ? { ...s.testStatus, verdict: 'outdated' }
-          : s.testStatus,
-    }))
+          : s.testStatus
+      return {
+        ...s,
+        reusedSymbols: mergeUnique(s.reusedSymbols, impact.reusedSymbols),
+        createdSymbols: mergeUnique(s.createdSymbols, impact.createdSymbols),
+        deletedSymbols: mergeUnique(s.deletedSymbols, impact.deletedSymbols),
+        linesInserted: s.linesInserted + impact.linesInserted,
+        linesDeleted: s.linesDeleted + impact.linesDeleted,
+        unreviewedBoundaries: mergeUnique(s.unreviewedBoundaries, newBoundarySinks),
+        testStatus: nextTestStatus,
+      }
+    })
 
     return outcome
   }).catch(($, evt, next) => next(evt))

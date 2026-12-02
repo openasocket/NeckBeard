@@ -7,6 +7,7 @@ description: >
   agent/team to write the smallest code change that passes the Safe, Fast at
   the named load, and Done gates.
 disallowedTools: Agent, Task, TeamCreate
+maxTurns: 30
 ---
 
 # NeckBeard Subagent (`Ashy Larry` / `Ashy Lari`)

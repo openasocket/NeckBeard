@@ -1,10 +1,7 @@
 ---
 name: neckbeard-debt
-description: >
-  Ledger of every accepted risk and deliberate shortcut marked with a `risk:`
-  comment (and ponytail's `shortcut:` or `ponytail:` markers), enforcing the
-  accepted-risk boundary from skills/neckbeard/SKILL.md. Use for "what risks did
-  we accept", "list the shortcuts", or /neckbeard-debt. Reports only.
+description: "List accepted risks and shortcuts (risk:, shortcut:, ponytail:) and flag illegal or expired deferrals via /neckbeard-debt."
+argument-hint: "[marker]"
 disable-model-invocation: true
 ---
 

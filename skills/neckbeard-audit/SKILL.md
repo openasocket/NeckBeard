@@ -1,13 +1,6 @@
 ---
 name: neckbeard-audit
-description: >
-  Audit a repo or folder for the same three gates as neckbeard-review (Safe,
-  Fast at the named load, Done), starting at entry points. Lean is the ladder,
-  not a gate. Modes: lite (default — targeted execution flows and major
-  internal/external data & trust boundaries) or complete (exhaustive audit of
-  every single code, config, and documentation file). Use for "audit this repo",
-  "security audit", "is this codebase safe", or /neckbeard-audit. One-shot
-  report; changes no code.
+description: "Audit a repo or folder for Safe, Fast at load, and Done gates (lite or complete mode). One-shot report via /neckbeard-audit."
 argument-hint: "[lite|complete] [path]"
 disable-model-invocation: true
 ---
@@ -54,7 +47,7 @@ Use the same proof rule, plain-English style, and finding shape as `skills/neckb
 
 ## 4. Output & Math-Backed Refactor vs. Rewrite Assessment
 
-Start with `Audit mode: lite | complete (N files audited, M total findings)`, `What this repo does:`, `Attack surface:`, and `Load assumed:` in a few lines.
+Start with `Audit mode: lite | complete (N files audited, M total findings)`, `What this repo does:`, `Attack surface:`, and `Load assumed:` in a few lines. On the next lines stamp the tree you actually audited, from `git rev-parse HEAD` and `git rev-parse 'HEAD^{tree}'` run when you write the report: `Audit commit: <40-hex>`, `Audit tree: <40-hex>`, `Audit dirty: yes|no`. Re-run those two commands if the tree moved during the audit. `/neckbeard-rerun` uses that commit to notice other changes that landed before the mitigations.
 
 Number all findings across **Must fix**, **Should fix**, and **Nice to have** (no other severity taxonomy or vulnerability IDs). Each finding has a title, a `file:line` location (plus any variant locations), **What this is**, **Problem**, **Fix** (smallest root fix), and **If we skip it**.
 
@@ -62,3 +55,4 @@ End with:
 - `Verdict:` and `Not checked:`.
 - **Math-backed Refactor vs. Rewrite calculation:** evaluate `keep`, `targeted refactor`, or `rewrite from scratch` by explicitly doing the effort/time math: compare **`E_patch`** (`root fixes × affected LOC/callers + hostile-input test time`) against **`E_rewrite`** (`clean minimal LOC to pass all 3 gates + caller migration + full test parity × regression risk`). State that **a rewrite from scratch is exceedingly rare** and only recommend one when the math proves `E_patch > E_rewrite` (e.g., systemic boundary, auth, or concurrency flaws span `> 60%` of the module's LOC or patching cannot close a Must-fix finding). Show the numbers (`affected LOC %`, `estimated refactor effort vs. rewrite effort`).
 - **Inherited-repo remediation offer:** offer a draft `SPEC.md` for all confirmed findings or draft Maestro Auto Run playbooks in `.maestro/playbooks/`. Write nothing unless the user asks. Call a workstream approved only after the user approves it in a later reply.
+- **Not a rerun:** scoring whether later mitigations closed these findings is `/neckbeard-rerun`. Running this command again, including `complete`, re-reads the tree and is not that check.

@@ -1,16 +1,17 @@
 'use strict';
 const _act = require('./activation');
 // PreToolUse guard. Fail-closed protection at full and paranoid levels:
-//   full:     blocks hard-coded secrets (including Base64/JSON-escaped), ALL writes under .ai-audit/**,
-//             writes to read-only .crew.json, ALL writes to sibling persona stores (dynamically loaded
-//             from $CREW_CONFIG_DIR/registry/personas/*.json + 13-persona fallback), obfuscated/unsanitized
-//             writes to .neckbeard.json or .rainmaker-inbox.jsonl, and $CREW_CONFIG_DIR memory poisoning /
-//             compartment wall breaches.
-//   paranoid: also blocks pipe-to-shell installs, disabled TLS checks,
-//             world-writable permissions, skipped git hooks, and literal credentials.
+//   full/paranoid: blocks hard-coded secrets (including Base64/JSON-escaped and literal credentials),
+//             ALL writes/symlinks under .ai-audit/**, writes/symlinks to read-only .crew.json,
+//             ALL writes to sibling persona stores (dynamically loaded from
+//             $CREW_CONFIG_DIR/registry/personas/*.json + 13-persona fallback), obfuscated/unsanitized
+//             writes to .neckbeard.json or .rainmaker-inbox.jsonl, $CREW_CONFIG_DIR memory poisoning /
+//             compartment wall breaches, Source DLP (SSNs/Luhn PANs), dynamic .innerHTML sinks,
+//             and unsafe shell/code operations (pipe-to-shell, disabled TLS, chmod 777, --no-verify).
 //   lite/off: does nothing.
 // A block names the kind of violation and where it is, never a secret's value, and increments local guard telemetry.
 
+const fs = require('fs');
 const path = require('path');
 const {
   readInput,
@@ -38,12 +39,16 @@ const { UNTRUSTED_PAYLOAD_RE, REGULATED_MARKING_RE } = require('./memory');
 const CREW_POLICY_FILE = '.crew.json';
 
 const FILE_TOOLS = new Set([
-  'write', 'edit', 'multiedit', 'multi_edit', 'notebookedit', 'notebook_edit', 'write_file', 'edit_file',
+  'write', 'edit', 'multiedit', 'multi_edit', 'notebookedit', 'notebook_edit',
+  'write_file', 'edit_file', 'create_file', 'search_replace', 'apply_patch', 'patch_file',
 ]);
 const EDIT_TOOLS = new Set([
-  'edit', 'multiedit', 'multi_edit', 'notebookedit', 'notebook_edit', 'edit_file',
+  'edit', 'multiedit', 'multi_edit', 'notebookedit', 'notebook_edit',
+  'edit_file', 'search_replace', 'apply_patch', 'patch_file',
 ]);
-const SHELL_TOOLS = new Set(['bash', 'shell', 'run_command', 'terminal']);
+const SHELL_TOOLS = new Set([
+  'bash', 'shell', 'run_command', 'run_terminal_command', 'terminal', 'exec_command', 'shell_command',
+]);
 
 const SECRETS = [
   ['private key', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/],
@@ -64,7 +69,7 @@ const CODE_SINK_EXT_RE = /\.(?:js|mjs|cjs|ts|tsx|jsx|html?|vue|svelte)$/i;
 const DYNAMIC_INNER_HTML_RE = /\.(?:innerHTML|outerHTML)\s*(?:\+=|=(?!=))\s*([^\n;]+)/g;
 const EMPTY_STRING_RHS_RE = /^(?:''|""|``)\s*(?:[;,)}\]]|$)/;
 
-// Paranoid adds a generic "credential assigned a literal" rule; placeholders pass.
+// EL-04: Generic "credential assigned a literal" rule active at default full and paranoid levels; placeholders pass.
 const GENERIC_SECRET = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'`]([^"'`\s]{12,})["'`]/i;
 const PLACEHOLDER = /(example|changeme|change_me|dummy|placeholder|your[_-]|xxxx|\*\*\*\*|<[^>]+>|\$\{|process\.env|os\.environ|getenv|test|fake|redacted)/i;
 
@@ -112,7 +117,75 @@ function normalizePosix(rawPath, cwdPosix = '') {
 
 function extractFilePath(input) {
   const i = input || {};
-  return String(i.file_path || i.filePath || i.notebook_path || i.notebookPath || i.path || i.Path || '');
+  return String(i.file_path || i.filePath || i.notebook_path || i.notebookPath || i.path || i.Path || i.target_file || '');
+}
+
+function extractApplyPatchTargets(patchText) {
+  const paths = [];
+  const text = String(patchText || '');
+  const re = /^\*\*\*\s+(?:Update File|Add File|Delete File|Move to):\s*(.+)$/gm;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const p = m[1].trim();
+    if (p) paths.push(p);
+  }
+  return paths;
+}
+
+function extractFilePaths(tool, input) {
+  const t = normalizeTool(tool);
+  const i = input || {};
+  if (t === 'apply_patch' || t === 'patch_file') {
+    const rawPatch = String(i.patch ?? i.input ?? i.content ?? i.diff ?? '');
+    const targets = extractApplyPatchTargets(rawPatch);
+    const direct = extractFilePath(i);
+    if (direct) targets.push(direct);
+    return [...new Set(targets)];
+  }
+  const single = extractFilePath(i);
+  return single ? [single] : [];
+}
+
+// EL-01: Resolve symlinks on existing files, dangling leaf symlinks, or nearest existing ancestor
+// directories so writing through a symlink pointing into .ai-audit/, .crew.json, or sibling stores cannot evade guards.
+function resolveRealPathBestEffort(rawPath, cwd = process.cwd()) {
+  const norm = normalizePosix(rawPath);
+  if (!norm) return '';
+  let abs = path.isAbsolute(norm) ? norm : path.resolve(cwd || process.cwd(), norm);
+  try {
+    return fs.realpathSync(abs).replace(/\\/g, '/');
+  } catch {
+    for (let hops = 0; hops < 8; hops += 1) {
+      try {
+        const st = fs.lstatSync(abs);
+        if (!st.isSymbolicLink()) break;
+        const linkTarget = fs.readlinkSync(abs);
+        abs = path.resolve(path.dirname(abs), linkTarget);
+        try {
+          return fs.realpathSync(abs).replace(/\\/g, '/');
+        } catch {
+          continue;
+        }
+      } catch {
+        break;
+      }
+    }
+    const suffix = [];
+    let cur = abs;
+    for (let depth = 0; depth < 32; depth += 1) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      suffix.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        const realParent = fs.realpathSync(cur);
+        return path.join(realParent, ...suffix).replace(/\\/g, '/');
+      } catch {
+        continue;
+      }
+    }
+    return abs.replace(/\\/g, '/');
+  }
 }
 
 // Quote-aware shell splitter and mutator target extractor.
@@ -228,11 +301,16 @@ function extractShellMutatedPaths(command) {
       }
       if (targetDir) {
         pushTarget(cmd, targetDir);
-        for (const src of pos) pushTarget(cmd, path.posix.join(normalizePosix(targetDir, simCwd), path.posix.basename(normalizePosix(src))));
+        for (const src of pos) {
+          if (cmd === 'ln') pushTarget('ln-source', src);
+          pushTarget(cmd, path.posix.join(normalizePosix(targetDir, simCwd), path.posix.basename(normalizePosix(src))));
+        }
       } else if (pos.length >= 2) {
         const dest = pos[pos.length - 1];
         pushTarget(cmd, dest);
         for (let i = 0; i < pos.length - 1; i++) {
+          // EL-01: inspect `ln` / `ln -s` source args so symlinks pointing into `.ai-audit/` or `.crew.json` are blocked.
+          if (cmd === 'ln') pushTarget('ln-source', pos[i]);
           pushTarget(cmd, path.posix.join(normalizePosix(dest, simCwd), path.posix.basename(normalizePosix(pos[i]))));
         }
       } else if (pos.length === 1) {
@@ -258,7 +336,7 @@ function extractShellMutatedPaths(command) {
     } else if (cmd === 'sqlite3' && /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|VACUUM|REPLACE|ATTACH)\b/i.test(seg)) {
       for (const a of args) if (!a.startsWith('-')) pushTarget('sqlite3', a);
     } else if (['node', 'python', 'python3', 'ruby'].includes(cmd)) {
-      if (/\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|createWriteStream|os\.remove|os\.unlink|shutil\.rmtree|Path\([^)]+\)\.write_|open\([^)]*['"][wax+])/i.test(seg)) {
+      if (/\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree|Path\([^)]+\)\.write_|open\([^)]*['"][wax+])/i.test(seg)) {
         const quoted = seg.match(/["']([^"'\n]+)["']/g) || [];
         for (const q of quoted) {
           const inner = q.slice(1, -1);
@@ -283,38 +361,55 @@ function isCrewPolicyPath(normPath) {
   return String(normPath).replace(/\\/g, '/').split('/').filter(Boolean).some((seg) => normalizeSegment(seg) === CREW_POLICY_FILE);
 }
 
-function findVibesTamper(tool, input) {
+function findVibesTamper(tool, input, cwd = process.cwd()) {
   const t = normalizeTool(tool);
   const i = input || {};
   if (SHELL_TOOLS.has(t)) {
-    const targets = extractShellMutatedPaths(String(i.command || i.cmd || ''));
+    const targets = extractShellMutatedPaths(String(i.command ?? i.cmd ?? i.CommandLine ?? ''));
     for (const hit of targets) {
-      if (isVibesPath(hit.norm)) return { where: hit.norm, line: hit.line || 1 };
+      if (
+        isVibesPath(hit.norm) ||
+        isVibesPath(resolveRealPathBestEffort(hit.norm, cwd)) ||
+        (hit.raw && isVibesPath(resolveRealPathBestEffort(hit.raw, cwd)))
+      ) {
+        return { where: hit.norm, line: hit.line || 1 };
+      }
     }
     return null;
   }
   if (FILE_TOOLS.has(t)) {
-    const rawPath = extractFilePath(i);
-    if (!rawPath) return null;
-    const norm = normalizePosix(rawPath);
-    if (isVibesPath(norm)) return { where: rawPath, line: 1 };
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const norm = normalizePosix(rawPath);
+      if (isVibesPath(norm) || isVibesPath(resolveRealPathBestEffort(rawPath, cwd))) {
+        return { where: rawPath, line: 1 };
+      }
+    }
   }
   return null;
 }
 
-function findCrewPolicyTamper(tool, input) {
+function findCrewPolicyTamper(tool, input, cwd = process.cwd()) {
   const t = normalizeTool(tool);
   const i = input || {};
   if (SHELL_TOOLS.has(t)) {
-    for (const hit of extractShellMutatedPaths(String(i.command || i.cmd || ''))) {
-      if (isCrewPolicyPath(hit.norm)) return { where: hit.norm, op: hit.op };
+    for (const hit of extractShellMutatedPaths(String(i.command ?? i.cmd ?? i.CommandLine ?? ''))) {
+      if (
+        isCrewPolicyPath(hit.norm) ||
+        isCrewPolicyPath(resolveRealPathBestEffort(hit.norm, cwd)) ||
+        (hit.raw && isCrewPolicyPath(resolveRealPathBestEffort(hit.raw, cwd)))
+      ) {
+        return { where: hit.norm, op: hit.op };
+      }
     }
     return null;
   }
   if (FILE_TOOLS.has(t)) {
-    const rawPath = extractFilePath(i);
-    const norm = normalizePosix(rawPath);
-    if (isCrewPolicyPath(norm)) return { where: rawPath, op: tool };
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const norm = normalizePosix(rawPath);
+      if (isCrewPolicyPath(norm) || isCrewPolicyPath(resolveRealPathBestEffort(rawPath, cwd))) {
+        return { where: rawPath, op: tool };
+      }
+    }
   }
   return null;
 }
@@ -333,26 +428,35 @@ function getSiblingStoreSet(env = process.env) {
   return new Set(Object.values(peerFiles).map((f) => String(f).toLowerCase()));
 }
 
-function findSiblingStoreTamper(tool, input, env = process.env) {
+function findSiblingStoreTamper(tool, input, env = process.env, cwd = process.cwd()) {
   const siblingSet = getSiblingStoreSet(env);
   const t = normalizeTool(tool);
   const i = input || {};
 
+  const matchSibling = (p) => {
+    if (!p) return null;
+    const base = normalizeSegment(path.posix.basename(p));
+    return siblingSet.has(base) ? base : null;
+  };
+
   if (FILE_TOOLS.has(t)) {
-    const rawPath = extractFilePath(i);
-    const norm = normalizePosix(rawPath);
-    if (!norm) return null;
-    const base = normalizeSegment(path.posix.basename(norm));
-    if (siblingSet.has(base)) {
-      return { where: rawPath, storeFile: base, op: tool };
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const norm = normalizePosix(rawPath);
+      const hitBase = matchSibling(norm) || matchSibling(resolveRealPathBestEffort(rawPath, cwd));
+      if (hitBase) {
+        return { where: rawPath, storeFile: hitBase, op: tool };
+      }
     }
     return null;
   }
   if (SHELL_TOOLS.has(t)) {
-    for (const hit of extractShellMutatedPaths(String(i.command || i.cmd || ''))) {
-      const base = normalizeSegment(path.posix.basename(hit.norm));
-      if (siblingSet.has(base)) {
-        return { where: hit.norm, storeFile: base, op: hit.op };
+    for (const hit of extractShellMutatedPaths(String(i.command ?? i.cmd ?? i.CommandLine ?? ''))) {
+      const hitBase =
+        matchSibling(hit.norm) ||
+        matchSibling(resolveRealPathBestEffort(hit.norm, cwd)) ||
+        (hit.raw ? matchSibling(resolveRealPathBestEffort(hit.raw, cwd)) : null);
+      if (hitBase) {
+        return { where: hit.norm, storeFile: hitBase, op: hit.op };
       }
     }
   }
@@ -379,7 +483,7 @@ function classifyMemoryTarget(normPath, env = process.env) {
   };
 }
 
-function checkMemoryMutation(tool, input, env = process.env) {
+function checkMemoryMutation(tool, input, env = process.env, cwd = process.cwd()) {
   const t = normalizeTool(tool);
   const i = input || {};
   const text = String(payload(tool, i) || '');
@@ -427,19 +531,27 @@ function checkMemoryMutation(tool, input, env = process.env) {
   };
 
   if (FILE_TOOLS.has(t)) {
-    const norm = normalizePosix(extractFilePath(i));
-    return validateTarget(norm, !EDIT_TOOLS.has(t));
+    const isFullWrite = !EDIT_TOOLS.has(t);
+    for (const rawPath of extractFilePaths(tool, i)) {
+      const err =
+        validateTarget(normalizePosix(rawPath), isFullWrite) ||
+        validateTarget(resolveRealPathBestEffort(rawPath, cwd), isFullWrite);
+      if (err) return err;
+    }
+    return null;
   }
   if (SHELL_TOOLS.has(t)) {
     for (const hit of extractShellMutatedPaths(text)) {
-      const err = validateTarget(hit.norm, false);
+      const err =
+        validateTarget(hit.norm, false) ||
+        validateTarget(resolveRealPathBestEffort(hit.norm, cwd), false);
       if (err) return err;
     }
   }
   return null;
 }
 
-function findSecret(text, level) {
+function findSecret(text, level = 'full') {
   const raw = String(text || '');
   if (!raw) return null;
 
@@ -448,7 +560,8 @@ function findSecret(text, level) {
     const m = re.exec(raw);
     if (m) return { kind, line: lineOf(raw, m.index) };
   }
-  if (level === 'paranoid') {
+  // EL-04: GENERIC_SECRET active at default full level as well as paranoid.
+  if (level === 'full' || level === 'paranoid') {
     const m = GENERIC_SECRET.exec(raw);
     if (m && !PLACEHOLDER.test(m[1])) {
       return { kind: 'credential assigned a literal value', line: lineOf(raw, m.index) };
@@ -568,80 +681,112 @@ function payload(tool, input) {
   switch (normalizeTool(tool)) {
     case 'write':
     case 'write_file':
+    case 'create_file':
       return i.content ?? i.Content ?? '';
     case 'edit':
     case 'edit_file':
-      return i.new_string ?? i.newString ?? i.replacement ?? i.Replacement ?? '';
+    case 'search_replace':
+      return i.new_string ?? i.newString ?? i.replacement ?? i.Replacement ?? i.new_str ?? '';
     case 'multiedit':
     case 'multi_edit':
       return (i.edits || []).map((e) => e && (e.new_string ?? e.newString ?? e.replacement)).join('\n');
     case 'notebookedit':
     case 'notebook_edit':
       return i.new_source ?? i.newSource ?? i.content ?? '';
+    case 'apply_patch':
+    case 'patch_file': {
+      const raw = String(i.patch ?? i.input ?? i.content ?? i.diff ?? '');
+      return raw
+        .split('\n')
+        .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+        .map((l) => l.slice(1))
+        .join('\n');
+    }
     case 'bash':
     case 'shell':
     case 'run_command':
+    case 'run_terminal_command':
     case 'terminal':
+    case 'exec_command':
+    case 'shell_command':
       return i.command ?? i.cmd ?? i.CommandLine ?? '';
     default:
       return '';
   }
 }
 
-function check(tool, input, level, env = process.env) {
+function check(tool, input, level, env = process.env, options = {}) {
   if (level !== 'full' && level !== 'paranoid') return null;
 
   const t = normalizeTool(tool);
   const i = input || {};
+  const cwd = (options && options.cwd) || (i && i.cwd) || process.cwd();
 
-  // 1. Immutable VIBES .ai-audit/** (blocks ALL paths under .ai-audit/** on Write/Edit/MultiEdit/NotebookEdit/Bash)
-  const vibes = findVibesTamper(tool, i);
+  // 1. Immutable VIBES .ai-audit/** (blocks ALL paths/symlinks under .ai-audit/** on file, patch, and shell tools)
+  const vibes = findVibesTamper(tool, i, cwd);
   if (vibes) {
     return `neckbeard blocked this ${tool}: it modifies or deletes an immutable VIBES provenance path under .ai-audit/ (${vibes.where}, line ${vibes.line}). ` +
       'All paths under .ai-audit/** are strictly read-only for agents; use vibes, vibecheck, or vibetrace CLIs instead.';
   }
 
-  // 2. Strictly read-only .crew.json executive policy store
-  const policyHit = findCrewPolicyTamper(tool, i);
+  // 2. Strictly read-only .crew.json executive policy store (symlink-resolved)
+  const policyHit = findCrewPolicyTamper(tool, i, cwd);
   if (policyHit) {
     return `neckbeard blocked this ${tool}: .crew.json is a read-only Crew Executive Policy store (${policyHit.where}).`;
   }
 
   // 3. Dynamic Sibling Persona Store Protection (Single-Owner Store Rule across built-in 12 + registered Nth personas)
-  const siblingHit = findSiblingStoreTamper(tool, i, env);
+  const siblingHit = findSiblingStoreTamper(tool, i, env, cwd);
   if (siblingHit) {
     return `neckbeard blocked this ${tool} to sibling crew store (${siblingHit.storeFile}): single-owner store violation. ` +
       `NeckBeard owns only .neckbeard.json; append sanitized proposals to ${RAINMAKER_INBOX_FILE} instead.`;
   }
 
   // 4. Unified $CREW_CONFIG_DIR Memory Anti-Poisoning & Compartment Wall
-  const memErr = checkMemoryMutation(tool, i, env);
+  const memErr = checkMemoryMutation(tool, i, env, cwd);
   if (memErr) {
     return `neckbeard blocked this ${tool}: ${memErr}.`;
   }
 
   const text = String(payload(tool, i) || '');
   if (!text) return null;
-  const where = SHELL_TOOLS.has(t) ? 'this command' : `${extractFilePath(i) || 'this file'}`;
+  const filePaths = FILE_TOOLS.has(t) ? extractFilePaths(tool, i) : [];
+  const where = SHELL_TOOLS.has(t) ? 'this command' : `${filePaths[0] || 'this file'}`;
 
-  const normWhere = SHELL_TOOLS.has(t) ? '' : normalizePosix(where);
-  const baseWhere = normWhere ? normalizeSegment(path.posix.basename(normWhere)) : '';
-
-  // 5. Strict multi-view censorship on .neckbeard.json (Write, Edit, MultiEdit, NotebookEdit, and Bash)
-  if (FILE_TOOLS.has(t) && baseWhere === '.neckbeard.json') {
-    const badCfg = !EDIT_TOOLS.has(t) ? checkNeckbeardJson(text) : findSensitiveMatch(text);
-    if (badCfg) {
-      return `neckbeard blocked this ${tool} to .neckbeard.json: ${badCfg}. Use /neckbeard load <value> or /neckbeard map so the file stays strictly censored.`;
+  // 5. Strict multi-view censorship on .neckbeard.json & .rainmaker-inbox.jsonl (file, patch, and shell tools)
+  if (FILE_TOOLS.has(t)) {
+    for (const rawPath of filePaths) {
+      const candidateBases = new Set([
+        normalizeSegment(path.posix.basename(normalizePosix(rawPath))),
+        normalizeSegment(path.posix.basename(resolveRealPathBestEffort(rawPath, cwd))),
+      ]);
+      if (candidateBases.has('.neckbeard.json')) {
+        const badCfg = !EDIT_TOOLS.has(t) ? checkNeckbeardJson(text) : findSensitiveMatch(text);
+        if (badCfg) {
+          return `neckbeard blocked this ${tool} to .neckbeard.json: ${badCfg}. Use /neckbeard load <value> or /neckbeard map so the file stays strictly censored.`;
+        }
+      }
+      if (candidateBases.has(RAINMAKER_INBOX_FILE)) {
+        const badInbox = !EDIT_TOOLS.has(t)
+          ? checkCrewStoreJson(text, rawPath)
+          : (findSensitiveMatch(text) || (text.includes('\r') ? 'CRLF forbidden in JSONL' : null));
+        if (badInbox) {
+          return `neckbeard blocked this ${tool} to crew store (${RAINMAKER_INBOX_FILE}): ${badInbox}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
+        }
+      }
     }
   } else if (SHELL_TOOLS.has(t)) {
     for (const hit of extractShellMutatedPaths(text)) {
-      const targetBase = normalizeSegment(path.posix.basename(hit.norm));
-      if (targetBase === '.neckbeard.json') {
+      const targetBases = new Set([
+        normalizeSegment(path.posix.basename(hit.norm)),
+        normalizeSegment(path.posix.basename(resolveRealPathBestEffort(hit.norm, cwd))),
+      ]);
+      if (targetBases.has('.neckbeard.json')) {
         const badShellCfg = findSensitiveMatch(text);
         if (badShellCfg) {
           return `neckbeard blocked this ${tool} targeting .neckbeard.json: ${badShellCfg}.`;
         }
-      } else if (targetBase === RAINMAKER_INBOX_FILE) {
+      } else if (targetBases.has(RAINMAKER_INBOX_FILE)) {
         if (['rm', 'unlink', 'shred', 'mv', 'truncate', 'sed -i', 'perl -i'].includes(hit.op)) {
           return `neckbeard blocked this ${tool} targeting ${RAINMAKER_INBOX_FILE}: destructive mutation (${hit.op}) forbidden on append-only intake queue.`;
         }
@@ -653,17 +798,7 @@ function check(tool, input, level, env = process.env) {
     }
   }
 
-  // 6. Censorship & JSONL format check on shared append-only .rainmaker-inbox.jsonl
-  if (FILE_TOOLS.has(t) && baseWhere === RAINMAKER_INBOX_FILE) {
-    const badInbox = !EDIT_TOOLS.has(t)
-      ? checkCrewStoreJson(text, where)
-      : (findSensitiveMatch(text) || (text.includes('\r') ? 'CRLF forbidden in JSONL' : null));
-    if (badInbox) {
-      return `neckbeard blocked this ${tool} to crew store (${baseWhere}): ${badInbox}. Crew stores must never contain secrets, URLs, internal hostnames, IPs, or absolute local paths.`;
-    }
-  }
-
-  // 7. Hardcoded secret detection (raw + obfuscated/Base64/JSON-escaped)
+  // 7. Hardcoded secret detection (raw + obfuscated/Base64/JSON-escaped + EL-04 GENERIC_SECRET at full/paranoid)
   const secret = findSecret(text, level);
   if (secret) {
     return `neckbeard blocked this ${tool}: it contains a ${secret.kind} (${where}, line ${secret.line}). ` +
@@ -685,19 +820,19 @@ function check(tool, input, level, env = process.env) {
     }
   }
 
-  // 8. Paranoid unsafe operations
-  if (level === 'paranoid') {
-    const unsafe = findUnsafe(text, SHELL_TOOLS.has(t) ? UNSAFE_SHELL : UNSAFE_CODE);
-    if (unsafe) {
-      return `neckbeard (paranoid) blocked this ${tool}: ${unsafe.kind} (${where}, line ${unsafe.line}). ` +
-        'Find a safe way (download, verify a checksum or signature, then run; fix the certificate; set exact permissions; let hooks run), ' +
-        'or ask the user to allow it and switch to /neckbeard full for that step.';
-    }
+  // 8. Unsafe operations (EL-04: UNSAFE_SHELL & UNSAFE_CODE active at default full and paranoid levels)
+  const unsafe = findUnsafe(text, SHELL_TOOLS.has(t) ? UNSAFE_SHELL : UNSAFE_CODE);
+  if (unsafe) {
+    return `neckbeard (${level}) blocked this ${tool}: ${unsafe.kind} (${where}, line ${unsafe.line}). ` +
+      'Find a safe way (download, verify a checksum or signature, then run; fix the certificate; set exact permissions; let hooks run), ' +
+      'or ask the user to allow it and switch to /neckbeard lite for that step.';
   }
   return null;
 }
 
 module.exports = {
+  FILE_TOOLS,
+  SHELL_TOOLS,
   check,
   findSecret,
   isLuhnValid,
@@ -707,6 +842,9 @@ module.exports = {
   findCrewPolicyTamper,
   findSiblingStoreTamper,
   getSiblingStoreSet,
+  extractApplyPatchTargets,
+  extractFilePaths,
+  resolveRealPathBestEffort,
   extractShellMutatedPaths,
   payload,
 };
@@ -722,7 +860,9 @@ if (require.main === module) {
       defaultLevelFn: typeof defaultLevel === 'function' ? defaultLevel : null,
     });
     if (!_actRes.active) return;
-    const reason = check(input.tool_name, input.tool_input, _actRes.level, process.env);
+    const reason = check(input.tool_name, input.tool_input, _actRes.level, process.env, {
+      cwd: input.cwd || process.cwd(),
+    });
     if (reason) {
       const kind = reason.includes('VIBES')
         ? 'vibes-tamper'
@@ -738,7 +878,7 @@ if (require.main === module) {
                   ? 'source-dlp'
                   : reason.includes('DOM sink')
                     ? 'dom-xss-sink'
-                    : reason.includes('(paranoid)')
+                    : reason.includes('(full)') || reason.includes('(paranoid)')
                       ? 'unsafe-op'
                       : 'secret';
       recordGuardBlock(input.session_id, kind, input.cwd || process.cwd());

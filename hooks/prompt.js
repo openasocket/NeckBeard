@@ -55,6 +55,7 @@ function parseCommand(prompt) {
     if (sub === 'load') return { action: 'load', value: '' };
     if (sub === 'share') return { action: 'share', value: '' };
     if (sub === 'band') return { action: 'band', value: 'toggle' };
+    if (sub === 'rerun') return { action: 'rerun', args: '' };
     return 'unknown';
   }
 
@@ -74,6 +75,7 @@ function parseCommand(prompt) {
     const mode = tokens[1].toLowerCase();
     return ['on', 'off', 'import', 'board'].includes(mode) ? { action: 'band', value: mode } : 'unknown';
   }
+  if (sub === 'rerun') return { action: 'rerun', args: tokens.slice(1).join(' ') };
   const _lvlHead = normalizeLevel(sub);
   if (_lvlHead && _lvlHead !== 'off' && tokens.length >= 2) {
     return { action: 'oneshot', level: _lvlHead, prompt: rest.slice(tokens[0].length).trim() };
@@ -146,6 +148,28 @@ function handleSubcommand(cmd, cwd) {
     return shared
       ? `NECKBEARD sharing enabled: sanitized load default and trust-boundary map written to .neckbeard.json (ready to commit to git). Confirm in one short line.\n\n${formatProjectContext(cwd)}`
       : 'NECKBEARD sharing disabled: .neckbeard.json moved to local storage (~/.config/neckbeard/projects/) and added to .git/info/exclude. Confirm in one short line.';
+  }
+
+  if (cmd.action === 'rerun') {
+    try {
+      const { parseCliArgs, buildRerun, formatRerunText, renderReceipt, writeReceiptFile } = require('./rerun-plan');
+      const tokens = String(cmd.args || '').split(/\s+/).filter(Boolean);
+      const cli = parseCliArgs(tokens);
+      const result = buildRerun(cwd, { report: cli.report, since: cli.since, worktree: cli.worktree });
+      if (cli.write && result.exitCode !== 2 && result.receiptRel) {
+        try {
+          const rootReal = fs.realpathSync(cwd);
+          result.receiptRel = writeReceiptFile(rootReal, cli.out || result.receiptRel, renderReceipt(result));
+          result.receiptWritten = true;
+        } catch (err) {
+          result.warnings.push(`Receipt was not written (${err.message})`);
+          result.receiptWritten = false;
+        }
+      }
+      return `NECKBEARD rerun checks the original findings and writes a receipt. It is not /neckbeard-audit complete. Follow skills/neckbeard-rerun/SKILL.md. A changed line is not a resolved finding.\n\n${formatRerunText(result)}\nExit code: ${result.receiptWritten === false ? 2 : result.exitCode}`;
+    } catch (err) {
+      return `NECKBEARD rerun error: ${err.message}\nFollow skills/neckbeard-rerun/SKILL.md. This is not /neckbeard-audit complete.`;
+    }
   }
 
   if (cmd.action === 'band') {
@@ -330,7 +354,7 @@ async function main() {
   }
 
   if (cmd === 'unknown') {
-    emitContext('UserPromptSubmit', `NECKBEARD: unknown command or level. Use lite, full, paranoid, off, load <val>, map, share on|off, or band on|off|import|board. Level stays ${current}.`);
+    emitContext('UserPromptSubmit', `NECKBEARD: unknown command or level. Use lite, full, paranoid, off, load <val>, map, rerun, share on|off, or band on|off|import|board. Level stays ${current}.`);
     return;
   }
   const next = cmd === 'on' ? (current === 'off' ? 'full' : current) : cmd;

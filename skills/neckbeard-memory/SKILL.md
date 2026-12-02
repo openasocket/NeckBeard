@@ -1,14 +1,6 @@
 ---
 name: neckbeard-memory
-description: >
-  Unified $CREW_CONFIG_DIR (~/.config/crew) 3-Tier Memory Inspector for
-  NeckBeard (Ashy Larry / Ashy Lari): inspect, pin, unpin, edit, forget, and
-  reset bounded agent memory buckets (preferences.jsonl, insights.jsonl,
-  learned-skills/<slug>.md, dead-ends.jsonl), Tier-2 team memory, and Tier-3
-  grpo-signals.jsonl while auditing Hard Compliance Compartment Wall isolation
-  (enclaves/<enclave-id>/) and Anti-Memory-Poisoning Gate integrity. Use for
-  /neckbeard-memory, "inspect memory", "pin preference", "forget memory",
-  "reset memory", or "audit enclave wall".
+description: "Inspect, pin, edit, forget, or reset NeckBeard 3-tier memory in $CREW_CONFIG_DIR and audit enclave isolation via /neckbeard-memory."
 argument-hint: "[inspect [bucket]|pin <bucket> <id>|unpin <bucket> <id>|edit <bucket> <id> <text>|forget <bucket> <id>|reset [bucket] [--keep-pinned]]"
 disable-model-invocation: true
 ---

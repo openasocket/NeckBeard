@@ -1,11 +1,7 @@
 ---
 name: neckbeard-gain
-description: >
-  Local telemetry report and dashboard for NeckBeard: tokens used, cost, turn
-  performance, code reuse %, refactor line deltas, PreToolUse guard blocks, and
-  security issues identified and resolved (defaulting to .ai-audit/ VIBES data
-  when present). Use for /neckbeard-gain, "neckbeard stats", "neckbeard board",
-  or "what has neckbeard caught".
+description: "Local NeckBeard telemetry and VIBES scoreboard for tokens, cost, reuse %, refactor deltas, and guard blocks via /neckbeard-gain."
+argument-hint: "[--open]"
 disable-model-invocation: true
 ---
 

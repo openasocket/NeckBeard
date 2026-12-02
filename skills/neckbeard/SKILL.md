@@ -1,11 +1,6 @@
 ---
 name: neckbeard
-description: >
-  The smallest change that is correct, safe at the trust boundary it crosses,
-  fast and scalable at a named load, simple for the end user, and finishes the
-  paths it creates. Use on any coding task, or when the user says "neckbeard",
-  "be careful", "secure this", "do it properly", "make it scale", "make it fast",
-  or "finish it". Levels: lite, full (default), paranoid, off.
+description: "Smallest safe, fast-at-load, finished change. Use on coding tasks, neckbeard, secure this, or /neckbeard [lite|full|paranoid|off]."
 argument-hint: "[lite|full|paranoid|off]"
 disable-model-invocation: true
 ---
@@ -52,4 +47,4 @@ Hide necessary complexity inside the module; keep the user experience and caller
 
 A risk: comment may defer a cache or a queue. It may not defer a trust check or a write that can lose data. (`risk: <hazard>, <why safe>, <revisit>`).
 Levels (`/neckbeard` `lite|full|paranoid|off`, default `full`): lite skips; full all; paranoid cuts bloat; off off.
-Skills: `/neckbeard-{review,audit,debt,map,gain,memory}`. Wire: `[NECKBEARD-GATE]`, `[NECKBEARD-DONE]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`. Sparks: `.crew/sparks.yaml`.
+Skills: `/neckbeard-{review,audit,rerun,debt,map,gain,memory}`. Wire: `[NECKBEARD-GATE]`, `[NECKBEARD-DONE]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`. Sparks: `.crew/sparks.yaml`.

@@ -1,11 +1,6 @@
 ---
 name: neckbeard-review
-description: >
-  Review a change for correctness, the trust boundary, speed and scale at the
-  named load, whether internal complexity is hidden behind a simple user
-  experience, and whether the change is finished. Use for "review this",
-  "security review", "review my PR", "review the last commit", or
-  /neckbeard-review. Reports only; changes no code.
+description: "Review diffs or PRs for Safe, Fast at named load, simple UX, and Done gates via /neckbeard-review. Reports only; no code edits."
 argument-hint: "[--ci]"
 disable-model-invocation: true
 ---

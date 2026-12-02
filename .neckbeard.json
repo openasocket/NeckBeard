@@ -4,12 +4,15 @@
   "boundaries": {
     "external": {
       "ingress": [
+        "hooks/audit-plan.js->cli-in",
         "hooks/band-import.js->cli-in",
         "hooks/band/analyzer.ts->http-in",
         "hooks/band/dashboard.ts->webhook-in",
+        "hooks/cursor-adapter.js->cli-in",
         "hooks/lib.js->cli-in",
         "hooks/memory.js->cli-in",
         "hooks/surface.js->http-in",
+        "scripts/codex-config.js->cli-in",
         "scripts/install-all.js->cli-in"
       ],
       "egress": [
@@ -22,59 +25,73 @@
     },
     "internal": {
       "auth": [
+        "hooks/activation.js->auth",
+        "hooks/audit-plan.js->auth",
         "hooks/band-import.js->auth",
         "hooks/band/analyzer.ts->auth",
         "hooks/band/dashboard.ts->auth",
+        "hooks/ensemble.js->auth",
         "hooks/surface.js->auth",
         "hooks/vibes.js->auth"
       ],
       "data": [
         ".opencode/plugins/neckbeard.mjs->fs",
+        "hooks/activation.js->fs,serde",
+        "hooks/audit-plan.js->sql,fs,serde",
         "hooks/band-import.js->fs,serde",
         "hooks/band/analyzer.ts->sql,fs,serde",
         "hooks/band/dashboard.ts->fs,serde",
         "hooks/band/register.tsx->fs,serde",
+        "hooks/cursor-adapter.js->serde",
         "hooks/ensemble.js->fs,serde",
         "hooks/guard.js->sql,fs,serde",
         "hooks/lib.js->fs,serde",
         "hooks/memory.js->fs,serde",
         "hooks/prompt.js->fs",
         "hooks/surface.js->sql,fs,serde",
-        "hooks/vibes.js->fs,serde",
-        "scripts/install-all.js->fs,serde"
+        "hooks/tooling.js->fs,serde",
+        "hooks/vibes.js->fs,serde"
       ],
       "exec": [
+        "hooks/activation.js->crypto",
+        "hooks/audit-plan.js->proc",
         "hooks/band-import.js->proc",
         "hooks/band/analyzer.ts->proc,crypto,env",
+        "hooks/cursor-adapter.js->proc",
         "hooks/guard.js->env",
         "hooks/lib.js->crypto",
         "hooks/memory.js->crypto",
         "hooks/prompt.js->proc",
-        "hooks/session-start.js->proc,env",
+        "hooks/session-start.js->proc",
         "hooks/subagent-start.js->env",
         "hooks/surface.js->proc,crypto,env",
+        "scripts/codex-config.js->proc",
         "scripts/install-all.js->proc"
       ],
       "ai": [
+        "hooks/audit-plan.js->ai",
         "hooks/band/analyzer.ts->ai",
+        "hooks/cursor-adapter.js->ai",
         "hooks/ensemble.js->ai",
         "hooks/guard.js->ai",
         "hooks/lib.js->ai",
         "hooks/surface.js->ai",
+        "scripts/antigravity-mode.js->ai",
+        "scripts/codex-config.js->ai",
         "scripts/install-all.js->ai"
       ]
     }
   },
   "architecture": {
-    "fileCount": 19,
+    "fileCount": 26,
     "moduleCount": 7,
-    "boundaryFileCount": 16,
-    "bridgeCount": 7,
+    "boundaryFileCount": 23,
+    "bridgeCount": 10,
     "flowCount": 3,
     "modules": [
-      "hooks:gateway(11f,4b)",
+      "hooks:gateway(15f,6b)",
+      "scripts:gateway(4f,2b)",
       "hooks/band:gateway(3f,2b)",
-      "scripts:gateway(1f,1b)",
       ".github/workflows:pipeline(1f,0b)",
       ".opencode:persistence(1f,0b)",
       ".crew:core(1f,0b)",

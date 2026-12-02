@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "neckbeard",
   "handle": "NeckBeard",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "kind": "universal",
   "squad": "build",
   "pipelinePriority": 40,
@@ -32,6 +32,7 @@
     "neckbeard-gain",
     "neckbeard-map",
     "neckbeard-memory",
+    "neckbeard-rerun",
     "neckbeard-review"
   ],
   "memoryNamespace": "memory/agents/neckbeard",

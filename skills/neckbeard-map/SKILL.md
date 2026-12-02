@@ -1,12 +1,6 @@
 ---
 name: neckbeard-map
-description: >
-  Scan, build, and refresh the project's External/Internal Trust-Boundary Map
-  (boundaries) and System Architecture & Inter-Module Data-Flow Map
-  (architecture) in .neckbeard.json (or ~/.config/neckbeard/projects/ when
-  shared: false) and ~/.config/neckbeard/telemetry/workspaces-meta.json. Use for
-  /neckbeard-map, "/neckbeard map", "map this repo", "refresh the boundary map",
-  or "generate the architecture map".
+description: "Scan and refresh External/Internal Trust-Boundary and Architecture Data-Flow maps in .neckbeard.json via /neckbeard-map."
 argument-hint: "[--uncapped]"
 disable-model-invocation: true
 ---

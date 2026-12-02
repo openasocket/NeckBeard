@@ -44,6 +44,7 @@ export function parseNeckbeardCommand(rawInput, currentLevel = DEFAULT_LEVEL) {
     const toggle = (parts[1] || '').toLowerCase();
     return toggle === 'on' || toggle === 'off' ? { type: 'share', value: toggle } : { type: 'invalid' };
   }
+  if (verb === 'rerun') return { type: 'rerun', args: parts.slice(1).join(' ') };
   const normalized = normalizeLevel(verb);
   return normalized ? { type: 'set-level', level: normalized } : { type: 'invalid' };
 }
@@ -82,7 +83,7 @@ export default function registerNeckbeardPi(host) {
     description: 'Configure NeckBeard level (lite|full|paranoid|off), load target, trust map, or git sharing',
     getArgumentCompletions: (prefix) => {
       const p = String(prefix || '').trimStart();
-      return [...LEVELS, 'ultra', 'off', 'status', 'map', 'share on', 'share off', 'load ']
+      return [...LEVELS, 'ultra', 'off', 'status', 'map', 'rerun', 'share on', 'share off', 'load ']
         .filter((opt) => opt.startsWith(p))
         .map((value) => ({ value, label: value }));
     },
@@ -136,13 +137,27 @@ export default function registerNeckbeardPi(host) {
         ctx?.ui?.notify?.(`Git sharing of .neckbeard.json ${shared ? 'enabled' : 'disabled (moved local)'}.`, 'info');
         return;
       }
-      ctx?.ui?.notify?.('Usage: /neckbeard [lite|full|paranoid|off|load <val>|map|share on|off]', 'warning');
+      if (cmd.type === 'rerun') {
+        const extra = cmd.args ? ` ${cmd.args}` : '';
+        const prompt = `/skill:neckbeard-rerun${extra}`;
+        if (ctx?.isIdle?.() === false) {
+          host.sendUserMessage(prompt, { expandPromptTemplates: true, deliverAs: 'followUp' });
+        } else {
+          host.sendUserMessage(prompt, { expandPromptTemplates: true });
+        }
+        return;
+      }
+      ctx?.ui?.notify?.('Usage: /neckbeard [lite|full|paranoid|off|load <val>|map|rerun|share on|off]', 'warning');
     },
   });
 
-  for (const skillCmd of ['neckbeard-review', 'neckbeard-audit', 'neckbeard-debt', 'neckbeard-gain', 'neckbeard-map', 'neckbeard-memory']) {
+  for (const skillCmd of ['neckbeard-review', 'neckbeard-audit', 'neckbeard-rerun', 'neckbeard-debt', 'neckbeard-gain', 'neckbeard-map', 'neckbeard-memory']) {
     host.registerCommand(skillCmd, {
-      description: skillCmd === 'neckbeard-audit' ? 'Run /skill:neckbeard-audit [lite|complete]' : `Run /skill:${skillCmd}`,
+      description: skillCmd === 'neckbeard-audit'
+        ? 'Run /skill:neckbeard-audit [lite|complete]'
+        : skillCmd === 'neckbeard-rerun'
+          ? 'Compare a prior audit to its mitigations (not a new complete audit)'
+          : `Run /skill:${skillCmd}`,
       getArgumentCompletions:
         skillCmd === 'neckbeard-audit'
           ? (prefix) =>

@@ -40,4 +40,4 @@ Hide necessary complexity inside the module; keep the user experience and caller
 
 A risk: comment may defer a cache or a queue. It may not defer a trust check or a write that can lose data. (`risk: <hazard>, <why safe>, <revisit>`).
 Levels (`/neckbeard` `lite|full|paranoid|off`, default `full`): lite skips; full all; paranoid cuts bloat; off off.
-Skills: `/neckbeard-{review,audit,debt,map,gain,memory}`. Wire: `[NECKBEARD-GATE]`, `[NECKBEARD-DONE]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`. Sparks: `.crew/sparks.yaml`.
+Skills: `/neckbeard-{review,audit,rerun,debt,map,gain,memory}`. Wire: `[NECKBEARD-GATE]`, `[NECKBEARD-DONE]`, `[CREW-PUSHBACK]`, `[CREW-SYNC]`. Sparks: `.crew/sparks.yaml`.

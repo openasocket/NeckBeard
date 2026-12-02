@@ -36,6 +36,7 @@ NeckBeard/
 │   ├── neckbeard/SKILL.md           # Core question ladder & 3 Gates (Safe, Fast@Load, Done)
 │   ├── neckbeard-review/SKILL.md    # Diff/PR 3-gate review with concrete exploits & variant search
 │   ├── neckbeard-audit/SKILL.md     # Repo audit (lite / complete) with E_patch vs E_rewrite math
+│   ├── neckbeard-rerun/SKILL.md     # Mitigation coverage & compliance vs a prior audit (not a re-audit)
 │   ├── neckbeard-debt/SKILL.md      # risk: / shortcut: ledger & load-trigger expiry checks
 │   ├── neckbeard-map/SKILL.md       # Trust-boundary & inter-module architecture map builder
 │   ├── neckbeard-gain/SKILL.md      # Local telemetry & 5-pillar VIBES Command Center
@@ -48,7 +49,8 @@ NeckBeard/
 │   ├── surface.js                   # .neckbeard.json, trust/arch maps, multi-view censorship, inbox writer
 │   ├── memory.js                    # Unified $CREW_CONFIG_DIR 3-Tier Memory, compartment wall & GRPO
 │   ├── guard.js                     # Fail-closed PreToolUse guard (secrets, .ai-audit/**, dynamic siblings, obfuscation)
-│   ├── prompt.js                    # UserPromptSubmit command router (/neckbeard, /larry, /lari, memory)
+│   ├── prompt.js                    # UserPromptSubmit command router (/neckbeard, /larry, /lari, memory, rerun)
+│   ├── rerun-plan.js                # Prior-audit mitigation coverage scorer (/neckbeard-rerun)
 │   ├── session-start.js             # Token-budgeted SessionStart context (<= 1100t solo empty)
 │   ├── subagent-start.js            # SubagentStart context propagation
 │   ├── vibes.js                     # Read-only .ai-audit/ VIBES 5-pillar reader

@@ -596,6 +596,35 @@ function selectTier(inScopeCount, inScopeBytes) {
   return 'massive';
 }
 
+function readGitStamp(rootReal) {
+  const run = (args) => execFileSync('git', args, {
+    cwd: rootReal,
+    encoding: 'utf8',
+    timeout: 5000,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  try {
+    const commit = run(['rev-parse', '--verify', '--end-of-options', 'HEAD']);
+    const tree = run(['rev-parse', '--verify', '--end-of-options', 'HEAD^{tree}']);
+    if (!/^[0-9a-f]{40}$/i.test(commit) || !/^[0-9a-f]{40}$/i.test(tree)) {
+      return { commit: '', tree: '', dirty: false };
+    }
+    let dirty = false;
+    try {
+      const porc = execFileSync('git', ['status', '--porcelain', '-z'], {
+        cwd: rootReal,
+        encoding: 'buffer',
+        timeout: 5000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      dirty = porc.length > 0;
+    } catch { dirty = false; }
+    return { commit: commit.toLowerCase(), tree: tree.toLowerCase(), dirty };
+  } catch {
+    return { commit: '', tree: '', dirty: false };
+  }
+}
+
 function buildAuditPlan(root = process.cwd(), opts = {}) {
   const env = opts.env || process.env;
   const rootReal = canonicalizeExistingDir(root, 'Repository root');
@@ -712,6 +741,7 @@ function buildAuditPlan(root = process.cwd(), opts = {}) {
       rejected: rejectedPaths,
     },
     chunks,
+    git: readGitStamp(rootReal),
   };
 }
 
@@ -979,7 +1009,7 @@ function emitPlaybook(plan, outDir, opts = {}) {
     '',
     `- [ ] Verify 100% file coverage across all ${plan.totals.inScopeFiles} in-scope files by running \`node <neckbeard-root>/hooks/audit-plan.js .${scopeArg}${uncappedArg} --check-coverage ${reportsLabel}\` and confirming exit code 0 (0 missing files). If any files are missing, audit them into \`${reportsLabel}/CHUNK-MISSING.md\` and re-run \`--check-coverage\` until exit code 0.`,
     '',
-    `- [ ] Perform one repo-wide verification pass over top-level docs (\`README.md\`, \`AGENTS.md\`, \`CLAUDE.md\`, Copilot instructions), dependency manifests/lockfiles, CI workflows, \`.neckbeard.json\`, and \`.ai-audit/\` provenance integrity; run cross-file \`architecture.flows\` variant search for every confirmed Must-fix and Should-fix finding across all reports in \`${reportsLabel}\`; compute explicit \`E_patch\` vs. \`E_rewrite\` effort math; and write the consolidated final report to \`${outLabel}/REPORT.md\` (including exact \`Not read:\` binary and \`Not checked:\` vendored summaries).`,
+    `- [ ] Perform one repo-wide verification pass over top-level docs (\`README.md\`, \`AGENTS.md\`, \`CLAUDE.md\`, Copilot instructions), dependency manifests/lockfiles, CI workflows, \`.neckbeard.json\`, and \`.ai-audit/\` provenance integrity; run cross-file \`architecture.flows\` variant search for every confirmed Must-fix and Should-fix finding across all reports in \`${reportsLabel}\`; compute explicit \`E_patch\` vs. \`E_rewrite\` effort math; and write the consolidated final report to \`${outLabel}/REPORT.md\` (including exact \`Not read:\` binary and \`Not checked:\` vendored summaries, plus \`Audit commit\`, \`Audit tree\`, and \`Audit dirty\` copied from \`${outLabel}/audit-plan.json\`).`,
     '',
   ];
   const synthPath = path.join(outReal, synthName);
@@ -1004,6 +1034,9 @@ function formatPlanText(plan) {
     `Priority risk hits: ${t.bridgeFiles} [ext]->[int] bridge file(s), ${t.prismHighFiles} PRISM >= 0.60 file(s)`,
     `Not read: ${plan.notRead.summary}`,
     `Not checked: ${plan.notChecked.summary}`,
+    `Audit commit: ${(plan.git && plan.git.commit) || '(none)'}`,
+    `Audit tree: ${(plan.git && plan.git.tree) || '(none)'}`,
+    `Audit dirty: ${plan.git && plan.git.dirty ? 'yes' : 'no'}`,
   ];
   if (plan.truncated && plan.capNotice) {
     lines.push(`WARNING: ${plan.capNotice}`);

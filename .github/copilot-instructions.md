@@ -6,5 +6,6 @@ Skills in `skills/`:
 - `neckbeard` — default coding rules and level selection (`lite`, `full`, `paranoid`, `off`).
 - `neckbeard-review` — review a change against the rules in `skills/neckbeard/SKILL.md`.
 - `neckbeard-audit` — repo audit in `lite` mode (default: targeted execution flows & major data/trust boundaries) or `complete` mode (every code, config, and doc file, with an upfront time/token/tool-call warning).
+- `neckbeard-rerun` — pass the original findings file. Writes a receipt of which findings are still open, which are not yet proved fixed, and which changes appeared after the audit commit. Not a lite or complete re-audit.
 - `neckbeard-debt` — scan and check `risk:` and `shortcut:` comments.
 - `neckbeard-gain` — local telemetry report and HTML board (tokens, cost, reuse %, refactor delta, security blocks, and `.ai-audit/` VIBES metrics).

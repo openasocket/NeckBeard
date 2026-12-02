@@ -4,7 +4,7 @@
     {
       "name": "neckbeard",
       "description": "Smallest change that is correct, safe at the boundary it crosses, fast and scalable at a named load, simple for the end user, and finished.",
-      "source": "./skills",
+      "source": "./",
       "category": "security"
     }
   ]

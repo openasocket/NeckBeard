@@ -6,6 +6,22 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const {
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  assertNoSymlinksInTree,
+  readRegularFileBounded,
+  readJsonObjectBounded,
+  isPlainObject,
+  writeAtomicNoFollow,
+  copyTreeSafe,
+  filterWindowsPathext,
+} = require('../lib/fs-safe');
+
+const MAX_PATH_ENTRIES = 128;
+const MAX_SYNC_FILE_BYTES = 1024 * 1024;
+const MAX_HOOKS_JSON_BYTES = 1024 * 1024;
+const UNSAFE_ADAPTER_PATH_RE = /["$`\x00-\x1f\x7f;|&<>%^!]/;
 
 const CURSOR_EVENTS = [
   { event: 'sessionStart' },
@@ -14,17 +30,28 @@ const CURSOR_EVENTS = [
   { event: 'preToolUse', matcher: 'Write|Edit|MultiEdit|StrReplace|Shell|Bash' },
 ];
 
-function assertNotSymlinkIfExists(targetPath, label = 'path') {
-  let st;
-  try {
-    st = fs.lstatSync(targetPath);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return;
-    throw err;
+function assertSafeAdapterPath(adapterPath) {
+  if (typeof adapterPath !== 'string' || !adapterPath.trim()) {
+    throw new Error('Invalid Cursor hook adapter path: expected a non-empty path');
   }
-  if (st.isSymbolicLink()) {
-    throw new Error(`Refused symlink ${label}: ${targetPath}`);
+  if (UNSAFE_ADAPTER_PATH_RE.test(adapterPath) || adapterPath.endsWith('\\')) {
+    throw new Error('Unsafe Cursor hook adapter path: contains forbidden shell metacharacters or control characters');
   }
+  return adapterPath;
+}
+
+function createPluginSyncFilter(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  return (srcPath) => {
+    const base = path.basename(srcPath);
+    if (base === '.DS_Store') return false;
+    const rel = path.relative(resolvedRoot, path.resolve(srcPath)).split(path.sep).join('/');
+    if (!rel || rel.startsWith('..')) return true;
+    if (rel === '.crew/flashmob' || rel.startsWith('.crew/flashmob/')) return false;
+    if (rel === '.github/workflows' || rel.startsWith('.github/workflows/')) return false;
+    if (rel.startsWith('assets/') && rel.toLowerCase().endsWith('.png')) return false;
+    return true;
+  };
 }
 
 function resolveCursorRoot(home, env = process.env) {
@@ -38,30 +65,48 @@ function findCursorBinary(env = process.env) {
   const isWin = process.platform === 'win32';
   const home = (env && (env.HOME || env.USERPROFILE)) || os.homedir();
   const pathSep = isWin ? ';' : ':';
-  const rawDirs = ((env && env.PATH) || '').split(pathSep).filter(Boolean);
+  const rawDirs = String((env && env.PATH) || '')
+    .split(pathSep)
+    .filter(Boolean)
+    .slice(0, MAX_PATH_ENTRIES);
   const extraDirs = isWin
     ? [path.join(home, 'AppData', 'Local', 'Programs', 'cursor', 'resources', 'app', 'bin')]
     : ['/usr/local/bin', '/opt/homebrew/bin', path.join(home, '.local', 'bin')];
   const dirs = [...new Set([...rawDirs, ...extraDirs])];
-  const names = isWin ? ['cursor.cmd', 'cursor.exe', 'cursor-agent.cmd', 'cursor-agent.exe'] : ['cursor', 'cursor-agent'];
+  const winExts = isWin ? filterWindowsPathext(env && env.PATHEXT) : [''];
+  const baseNames = ['cursor', 'cursor-agent'];
+  const names = isWin
+    ? baseNames.flatMap((base) => winExts.map((ext) => `${base}${ext}`))
+    : baseNames;
+
   for (const dir of dirs) {
     for (const name of names) {
       const candidate = path.join(dir, name);
       try {
-        if (fs.statSync(candidate).isFile()) return candidate;
-      } catch { /* next */ }
+        if (!fs.statSync(candidate).isFile()) continue;
+        if (!isWin) {
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
+        return candidate;
+      } catch {
+        /* next */
+      }
     }
   }
   return null;
 }
 
 function mergeCursorHooksJson(existing, pluginId, pluginDir) {
-  const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? { ...existing } : {};
+  if (existing !== undefined && existing !== null && !isPlainObject(existing)) {
+    throw new Error('Invalid Cursor hooks.json: expected a JSON object');
+  }
+  const base = existing ? { ...existing } : {};
+  if (base.hooks !== undefined && !isPlainObject(base.hooks)) {
+    throw new Error('Invalid Cursor hooks.json: expected "hooks" to be a plain object');
+  }
   base.version = 1;
-  const hooks = base.hooks && typeof base.hooks === 'object' && !Array.isArray(base.hooks)
-    ? { ...base.hooks }
-    : {};
-  const adapterPath = path.join(pluginDir, 'hooks', 'cursor-adapter.js');
+  const hooks = base.hooks ? { ...base.hooks } : {};
+  const adapterPath = assertSafeAdapterPath(path.join(pluginDir, 'hooks', 'cursor-adapter.js'));
   const marker = `/${pluginId}/hooks/cursor-adapter.js`;
   const winMarker = `\\${pluginId}\\hooks\\cursor-adapter.js`;
 
@@ -89,7 +134,14 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
   const resolvedHome = home || (env && (env.HOME || env.USERPROFILE)) || os.homedir();
   const cursorRoot = resolveCursorRoot(resolvedHome, env);
   const binPath = findCursorBinary(env);
-  const hasDir = fs.existsSync(cursorRoot);
+
+  // Fail closed on symlinked ancestors or cursorRoot itself (including dangling symlinks).
+  assertNoAncestorSymlinks(cursorRoot, 'cursor config dir');
+  const cursorRootStat = assertNotSymlinkIfExists(cursorRoot, 'cursor config dir');
+  if (cursorRootStat && !cursorRootStat.isDirectory()) {
+    throw new Error(`Expected directory at cursor config dir: ${cursorRoot}`);
+  }
+  const hasDir = Boolean(cursorRootStat);
 
   if (!binPath && !hasDir) {
     return {
@@ -118,36 +170,40 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
     };
   }
 
-  assertNotSymlinkIfExists(cursorRoot, 'cursor root');
   fs.mkdirSync(cursorRoot, { recursive: true });
 
   const pluginsDir = path.join(cursorRoot, 'plugins');
   const pluginDest = path.join(pluginsDir, pluginId);
-  assertNotSymlinkIfExists(pluginsDir, 'cursor plugins dir');
-  assertNotSymlinkIfExists(pluginDest, 'cursor plugin dir');
-  fs.mkdirSync(pluginDest, { recursive: true });
+  assertNoAncestorSymlinks(pluginDest, 'cursor plugin dir', cursorRoot);
+  assertNoSymlinksInTree(pluginDest, 'cursor plugin dir');
 
   const items = syncItems.length > 0
     ? syncItems
-    : ['AGENTS.md', 'README.md', 'package.json', 'crew-persona.json', '.cursor-plugin', 'rules', 'skills', 'agents', 'hooks', 'assets'];
-  for (const item of items) {
-    const src = path.join(rootDir, item);
-    if (!fs.existsSync(src)) continue;
-    fs.cpSync(src, path.join(pluginDest, item), { recursive: true, force: true });
-  }
+    : ['AGENTS.md', 'README.md', 'package.json', 'crew-persona.json', 'lib', '.cursor-plugin', 'rules', 'skills', 'agents', 'hooks', 'assets'];
+  copyTreeSafe(rootDir, pluginDest, {
+    items,
+    filter: createPluginSyncFilter(rootDir),
+    label: 'cursor plugin dir',
+    stopDir: cursorRoot,
+  });
 
   // Sync skills into ~/.cursor/skills/<skill-name>
   const srcSkills = path.join(rootDir, 'skills');
   if (fs.existsSync(srcSkills)) {
     const destSkills = path.join(cursorRoot, 'skills');
+    assertNoAncestorSymlinks(destSkills, 'cursor skills dir', cursorRoot);
     assertNotSymlinkIfExists(destSkills, 'cursor skills dir');
     fs.mkdirSync(destSkills, { recursive: true });
     for (const ent of fs.readdirSync(srcSkills, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue;
-      if (!fs.existsSync(path.join(srcSkills, ent.name, 'SKILL.md'))) continue;
+      const skillSrc = path.join(srcSkills, ent.name);
+      if (!fs.existsSync(path.join(skillSrc, 'SKILL.md'))) continue;
       const target = path.join(destSkills, ent.name);
-      assertNotSymlinkIfExists(target, 'cursor skill dir');
-      fs.cpSync(path.join(srcSkills, ent.name), target, { recursive: true, force: true });
+      copyTreeSafe(skillSrc, target, {
+        filter: (srcPath) => path.basename(srcPath) !== '.DS_Store',
+        label: `cursor skill ${ent.name}`,
+        stopDir: cursorRoot,
+      });
     }
   }
 
@@ -155,13 +211,15 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
   const srcAgents = path.join(rootDir, 'agents');
   if (fs.existsSync(srcAgents)) {
     const destAgents = path.join(cursorRoot, 'agents');
+    assertNoAncestorSymlinks(destAgents, 'cursor agents dir', cursorRoot);
     assertNotSymlinkIfExists(destAgents, 'cursor agents dir');
     fs.mkdirSync(destAgents, { recursive: true });
     for (const ent of fs.readdirSync(srcAgents, { withFileTypes: true })) {
       if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
+      const srcFile = path.join(srcAgents, ent.name);
       const target = path.join(destAgents, ent.name);
-      assertNotSymlinkIfExists(target, 'cursor agent file');
-      fs.copyFileSync(path.join(srcAgents, ent.name), target);
+      const content = readRegularFileBounded(srcFile, MAX_SYNC_FILE_BYTES, `source agent ${ent.name}`, rootDir);
+      writeAtomicNoFollow(target, content, `cursor agent ${ent.name}`, 0o644, cursorRoot);
     }
   }
 
@@ -169,31 +227,37 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
   const srcRules = path.join(rootDir, 'rules');
   if (fs.existsSync(srcRules)) {
     const destRules = path.join(cursorRoot, 'rules');
+    assertNoAncestorSymlinks(destRules, 'cursor rules dir', cursorRoot);
     assertNotSymlinkIfExists(destRules, 'cursor rules dir');
     fs.mkdirSync(destRules, { recursive: true });
     for (const ent of fs.readdirSync(srcRules, { withFileTypes: true })) {
       if (!ent.isFile() || !ent.name.endsWith('.mdc')) continue;
+      const srcFile = path.join(srcRules, ent.name);
       const target = path.join(destRules, ent.name);
-      assertNotSymlinkIfExists(target, 'cursor rule file');
-      fs.copyFileSync(path.join(srcRules, ent.name), target);
+      const content = readRegularFileBounded(srcFile, MAX_SYNC_FILE_BYTES, `source rule ${ent.name}`, rootDir);
+      writeAtomicNoFollow(target, content, `cursor rule ${ent.name}`, 0o644, cursorRoot);
     }
   }
 
-  // Idempotently merge Cursor hooks into ~/.cursor/hooks.json (preserving sibling personas & user hooks)
+  // Idempotently merge Cursor hooks into ~/.cursor/hooks.json (preserving sibling personas & user hooks).
+  // Fail closed if existing hooks.json is corrupt or has an invalid schema so we never clobber user hooks.
   const hooksFile = path.join(cursorRoot, 'hooks.json');
-  assertNotSymlinkIfExists(hooksFile, 'cursor hooks.json');
+  const hooksStat = assertNotSymlinkIfExists(hooksFile, 'Cursor hooks.json');
   let existingHooks = {};
-  try {
-    if (fs.existsSync(hooksFile)) {
-      existingHooks = JSON.parse(fs.readFileSync(hooksFile, 'utf8'));
+  if (hooksStat !== null) {
+    existingHooks = readJsonObjectBounded(hooksFile, MAX_HOOKS_JSON_BYTES, 'Cursor hooks.json', cursorRoot);
+    if (existingHooks.hooks !== undefined && !isPlainObject(existingHooks.hooks)) {
+      throw new Error('Invalid Cursor hooks.json: expected "hooks" to be a plain object');
     }
-  } catch {
-    existingHooks = {};
   }
   const mergedHooks = mergeCursorHooksJson(existingHooks, pluginId, pluginDest);
-  const tmpHooks = `${hooksFile}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  fs.writeFileSync(tmpHooks, JSON.stringify(mergedHooks, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmpHooks, hooksFile);
+  writeAtomicNoFollow(
+    hooksFile,
+    JSON.stringify(mergedHooks, null, 2) + '\n',
+    'Cursor hooks.json',
+    0o600,
+    cursorRoot
+  );
 
   return {
     harness: 'Cursor',
@@ -210,6 +274,7 @@ function syncCursorHarness({ rootDir, pluginId, version, env = process.env, home
 
 module.exports = {
   CURSOR_EVENTS,
+  assertSafeAdapterPath,
   resolveCursorRoot,
   findCursorBinary,
   mergeCursorHooksJson,

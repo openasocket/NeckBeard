@@ -380,3 +380,49 @@ test('audit-plan --check-coverage proves 0 missing files and rejects partial or 
     fs.rmSync(reportsDir, { recursive: true, force: true });
   }
 });
+
+test('audit-plan boosts files cited by .tinfoil.json open findings and supports --security Safe-gate-only mode', () => {
+  const repo = tmpDir('nb-sec-plan-');
+  const playbookDir = path.join(repo, '.maestro', 'playbooks', 'neckbeard-sec-audit');
+  try {
+    initGitRepo(repo);
+    writeFileRel(repo, 'src/a-plain/util.js', 'export const x = 1;\n');
+    writeFileRel(repo, 'src/z-billing/charge.js', 'export function charge(id) { return id; }\n');
+    writeFileRel(
+      repo,
+      '.tinfoil.json',
+      JSON.stringify({
+        shared: true,
+        persona: 'petra',
+        counts: { critical: 1, high: 0, medium: 0, low: 0, dastVerified: 1 },
+        findings: [
+          { id: 'TF-01', severity: 'critical', status: 'open', verification: 'dast-confirmed', file: 'src/z-billing/charge.js', line: 1 },
+          { id: 'TF-02', severity: 'high', status: 'resolved', verification: 'sast-confirmed', file: 'src/a-plain/util.js', line: 1 },
+        ],
+      }, null, 2) + '\n'
+    );
+    execFileSync('git', ['add', '.'], { cwd: repo });
+
+    const plan = buildAuditPlan(repo, { security: true });
+    assert.strictEqual(plan.focus, 'security');
+    assert.strictEqual(plan.totals.peerSecurityFiles, 1);
+    assert.strictEqual(plan.chunks[0].primaryDir, 'src/z-billing', 'TinFoil DAST-verified finding boosts chunk first');
+    assert.strictEqual(plan.chunks[0].hasHighRisk, true);
+    assert.strictEqual(plan.chunks[0].peerSecurityCount, 1);
+    assert.ok(plan.chunks[0].files[0].reasons.includes('peer:tinfoil(critical,dast-confirmed)'));
+
+    const cli = runCli([repo, '--security', '--emit-playbook', playbookDir, '--json']);
+    assert.strictEqual(cli.status, 0, cli.stderr);
+    const parsed = JSON.parse(cli.stdout);
+    assert.strictEqual(parsed.plan.focus, 'security');
+    const phase1 = fs.readFileSync(path.join(playbookDir, 'AUDIT-01.md'), 'utf8');
+    const synth = fs.readFileSync(path.join(playbookDir, 'AUDIT-02-SYNTHESIS.md'), 'utf8');
+    assert.ok(phase1.includes('Security-Only Complete Audit'));
+    assert.ok(phase1.includes('Chunk guardrail (security-only):'));
+    assert.ok(phase1.includes('peer:tinfoil(critical,dast-confirmed)'));
+    assert.ok(synth.includes('--security --check-coverage'));
+    assert.ok(!synth.includes('E_rewrite'), 'security-only synthesis omits E_patch/E_rewrite boilerplate');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});

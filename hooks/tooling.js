@@ -6,6 +6,12 @@
 const fs = require('fs');
 const path = require('path');
 const { getHomeDir, getCrewConfigDir } = require('./ensemble');
+const {
+  filterWindowsPathext,
+  isPlainObject,
+  readRegularFileBounded,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
 
 const VALID_TOOLING_MODES = new Set(['auto', 'enabled', 'disabled']);
 const SAFE_BINARY_NAME_RE = /^[A-Za-z0-9._-]+$/;
@@ -49,12 +55,9 @@ function getNeckbeardConfigPath(env = process.env) {
 function readJsonSafeNoSymlink(filePath, maxBytes) {
   if (!filePath || typeof filePath !== 'string' || CONTROL_CHAR_RE.test(filePath)) return null;
   try {
-    const parentStat = fs.lstatSync(path.dirname(filePath));
-    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    const raw = readRegularFileBounded(filePath, maxBytes, 'tooling config');
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -83,9 +86,7 @@ function findExecutableOnPath(binaryName, env = process.env) {
 
   const isWin = process.platform === 'win32';
   const dirs = [...new Set(rawPath.split(path.delimiter).filter(Boolean))].slice(0, MAX_PATH_ENTRIES);
-  const exts = isWin
-    ? (safeEnv.PATHEXT ? String(safeEnv.PATHEXT).split(';').filter(Boolean) : ['.exe', '.cmd', '.bat'])
-    : [''];
+  const exts = isWin ? filterWindowsPathext(safeEnv.PATHEXT) : [''];
 
   for (const dir of dirs) {
     if (CONTROL_CHAR_RE.test(dir)) continue;
@@ -94,7 +95,10 @@ function findExecutableOnPath(binaryName, env = process.env) {
       try {
         const st = fs.statSync(candidate);
         if (!st.isFile()) continue;
-        if (!isWin && (st.mode & 0o111) === 0) continue;
+        if (!isWin) {
+          if ((st.mode & 0o111) === 0) continue;
+          fs.accessSync(candidate, fs.constants.X_OK);
+        }
         return candidate;
       } catch {
         continue;
@@ -234,11 +238,7 @@ function persistToolingConfig(tooling, env = process.env, opts = {}) {
   const existing = readJsonSafeNoSymlink(configPath, MAX_CONFIG_BYTES) || {};
   const merged = { ...existing, tooling: nextTooling };
 
-  fs.mkdirSync(nbDir, { recursive: true, mode: 0o700 });
-  const suffix = `${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-  const tmpFile = `${configPath}.${suffix}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 });
-  fs.renameSync(tmpFile, configPath);
+  writeAtomicNoFollow(configPath, JSON.stringify(merged, null, 2) + '\n', 'NeckBeard config', 0o600);
 
   return {
     persisted: true,

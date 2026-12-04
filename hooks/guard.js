@@ -422,10 +422,18 @@ function getActiveCrewPersona(env = process.env) {
 }
 
 // Dynamically builds the set of ALL OTHER registered + built-in sibling persona store files.
+const KNOWN_OPTIONAL_SIBLING_STORES = Object.freeze({
+  tinfoil: '.tinfoil.json',
+});
+
 function getSiblingStoreSet(env = process.env) {
   const storeOwner = getActiveCrewPersona(env) || 'neckbeard';
   const peerFiles = getDynamicPeerStoreFiles(storeOwner, env);
-  return new Set(Object.values(peerFiles).map((f) => String(f).toLowerCase()));
+  const stores = new Set(Object.values(peerFiles).map((f) => String(f).toLowerCase()));
+  for (const [id, storeFile] of Object.entries(KNOWN_OPTIONAL_SIBLING_STORES)) {
+    if (id !== storeOwner) stores.add(storeFile);
+  }
+  return stores;
 }
 
 function findSiblingStoreTamper(tool, input, env = process.env, cwd = process.cwd()) {

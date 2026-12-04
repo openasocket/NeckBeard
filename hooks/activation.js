@@ -19,8 +19,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
+const {
+  isPlainObject,
+  readRegularFileBounded,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
 
 const VALID_LEVELS = new Set(['lite', 'full', 'paranoid']);
+const MAX_STATE_BYTES = 1024 * 1024;
 
 const PERSONA_RELEVANCE_PATTERNS = Object.freeze({
   headhoncho: /\b(headhoncho|mandate|chief\s+of\s+staff|acting\s+ceo|governance|charter|escalat|arbitrat|executive\s+brief|enclave|decision\s+log)\b/i,
@@ -99,19 +105,19 @@ function crewSessionStateDir(env = process.env) {
 
 function atomicWriteJson(filePath, data) {
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    const suffix = `${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-    const tmp = `${filePath}.${suffix}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-    fs.renameSync(tmp, filePath);
-  } catch { /* best-effort */ }
+    writeAtomicNoFollow(filePath, JSON.stringify(data), 'activation state', 0o600);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function readJsonSafe(filePath) {
+  if (!filePath) return null;
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    const raw = readRegularFileBounded(filePath, MAX_STATE_BYTES, 'activation state');
+    const parsed = JSON.parse(raw);
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -481,14 +487,18 @@ function hydrationMarker(stateDirPath, personaId, sessionId) {
 
 function isHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return false;
-  try { return fs.existsSync(hydrationMarker(stateDirPath, personaId, sessionId)); } catch { return false; }
+  try {
+    const st = fs.lstatSync(hydrationMarker(stateDirPath, personaId, sessionId));
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
 }
 
 function markHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return;
   try {
-    fs.mkdirSync(stateDirPath, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(hydrationMarker(stateDirPath, personaId, sessionId), '1', { mode: 0o600 });
+    writeAtomicNoFollow(hydrationMarker(stateDirPath, personaId, sessionId), '1', 'hydration marker', 0o600);
   } catch { /* best-effort */ }
 }
 
@@ -496,7 +506,8 @@ function clearHydrated(personaId, sessionId, stateDirPath) {
   if (!stateDirPath) return;
   try {
     const p = hydrationMarker(stateDirPath, personaId, sessionId);
-    if (fs.existsSync(p)) fs.unlinkSync(p);
+    const st = fs.lstatSync(p);
+    if (!st.isSymbolicLink() && st.isFile()) fs.unlinkSync(p);
   } catch { /* best-effort */ }
 }
 

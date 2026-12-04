@@ -4,10 +4,11 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const { runCursorEvent, mapCursorToolName } = require('../hooks/cursor-adapter');
-const { syncCursorHarness, mergeCursorHooksJson } = require('../scripts/cursor-sync');
+const { syncCursorHarness, mergeCursorHooksJson, findCursorBinary, assertSafeAdapterPath } = require('../scripts/cursor-sync');
 const { detectCrewEnsemble } = require('../hooks/ensemble');
 
 function makeTmpDir(prefix = 'cursor-test-') {
@@ -148,9 +149,29 @@ test('Cursor sync installs plugin/skills/agents/rules, preserves sibling hooks i
   assert.strictEqual(live.detected, true);
   assert.strictEqual(live.status, 'synced');
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'neckbeard', '.cursor-plugin', 'plugin.json')), true);
+  assert.strictEqual(fs.existsSync(path.join(cursorDir, 'plugins', 'neckbeard', 'lib', 'fs-safe.js')), true);
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'rules', 'neckbeard.mdc')), true);
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'skills', 'neckbeard', 'SKILL.md')), true);
   assert.strictEqual(fs.existsSync(path.join(cursorDir, 'agents', 'neckbeard.md')), true);
+
+  // Execute the synced cursor-adapter.js standalone to verify it loads ../lib/fs-safe and blocks secrets (exit 2, not fail-open)
+  const syncedAdapter = path.join(cursorDir, 'plugins', 'neckbeard', 'hooks', 'cursor-adapter.js');
+  const fakeAwsKey = 'AKIA' + '1234567890ABCDEF';
+  const adapterRun = spawnSync(process.execPath, [syncedAdapter, 'preToolUse'], {
+    input: JSON.stringify({
+      conversation_id: 'cur-synced-1',
+      workspace_roots: [tmpCwd],
+      tool_name: 'Write',
+      tool_input: { file_path: 'src/config.js', content: `const key = "${fakeAwsKey}";` },
+    }),
+    encoding: 'utf8',
+    timeout: 10000,
+    env: { ...env, CREW_SOLO_PERSONA: 'neckbeard' },
+  });
+  assert.strictEqual(adapterRun.status, 2, `synced cursor-adapter.js must exit 2 on AWS key write; stdout=${adapterRun.stdout} stderr=${adapterRun.stderr}`);
+  const adapterOut = JSON.parse(adapterRun.stdout);
+  assert.strictEqual(adapterOut.permission, 'deny');
+  assert.ok(typeof adapterOut.agentMessage === 'string' && adapterOut.agentMessage.length > 0);
 
   const hooksAfter = JSON.parse(fs.readFileSync(path.join(cursorDir, 'hooks.json'), 'utf8'));
   assert.strictEqual(hooksAfter.hooks.sessionStart.length, 2);
@@ -170,4 +191,164 @@ test('Cursor sync installs plugin/skills/agents/rules, preserves sibling hooks i
 
   fs.rmSync(tmpHome, { recursive: true, force: true });
   fs.rmSync(tmpCwd, { recursive: true, force: true });
+});
+
+test('Cursor sync rejects nested destination symlinks fail-closed and leaves outside targets untouched', () => {
+  const root = fs.realpathSync(makeTmpDir('cursor-sym-'));
+  try {
+    const outsideSecret = path.join(root, 'outside-secret.md');
+    fs.writeFileSync(outsideSecret, 'DO_NOT_TOUCH\n', 'utf8');
+
+    // Case 1: nested symlink inside ~/.cursor/skills/neckbeard/
+    const homeA = path.join(root, 'home-a');
+    const cursorA = path.join(homeA, '.cursor');
+    fs.mkdirSync(path.join(cursorA, 'skills', 'neckbeard'), { recursive: true });
+    fs.symlinkSync(outsideSecret, path.join(cursorA, 'skills', 'neckbeard', 'SKILL.md'));
+
+    assert.throws(
+      () => syncCursorHarness({
+        rootDir: ROOT,
+        pluginId: 'neckbeard',
+        version: '0.3.12',
+        env: { HOME: homeA, USERPROFILE: homeA, PATH: '' },
+        home: homeA,
+        dryRun: false,
+      }),
+      /Refusing symlink/
+    );
+    assert.strictEqual(fs.readFileSync(outsideSecret, 'utf8'), 'DO_NOT_TOUCH\n');
+
+    // Case 2: nested symlink inside ~/.cursor/plugins/neckbeard/
+    const homeB = path.join(root, 'home-b');
+    const cursorB = path.join(homeB, '.cursor');
+    fs.mkdirSync(path.join(cursorB, 'plugins', 'neckbeard', 'skills'), { recursive: true });
+    fs.symlinkSync(outsideSecret, path.join(cursorB, 'plugins', 'neckbeard', 'skills', 'evil-link'));
+
+    assert.throws(
+      () => syncCursorHarness({
+        rootDir: ROOT,
+        pluginId: 'neckbeard',
+        version: '0.3.12',
+        env: { HOME: homeB, USERPROFILE: homeB, PATH: '' },
+        home: homeB,
+        dryRun: false,
+      }),
+      /Refusing symlink/
+    );
+    assert.strictEqual(fs.readFileSync(outsideSecret, 'utf8'), 'DO_NOT_TOUCH\n');
+
+    // Case 3: dangling symlink at ~/.cursor itself fails closed
+    const homeC = path.join(root, 'home-c');
+    fs.mkdirSync(homeC, { recursive: true });
+    fs.symlinkSync(path.join(root, 'does-not-exist'), path.join(homeC, '.cursor'));
+
+    assert.throws(
+      () => syncCursorHarness({
+        rootDir: ROOT,
+        pluginId: 'neckbeard',
+        version: '0.3.12',
+        env: { HOME: homeC, USERPROFILE: homeC, PATH: '' },
+        home: homeC,
+        dryRun: false,
+      }),
+      /Refusing symlink/
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Cursor sync fails closed on corrupt or non-object hooks.json without clobbering original file', () => {
+  const root = fs.realpathSync(makeTmpDir('cursor-hooks-corrupt-'));
+  try {
+    const cases = [
+      { name: 'corrupt-json', content: '{not valid json\n', pattern: /Invalid JSON in Cursor hooks\.json/ },
+      { name: 'array-json', content: '[]\n', pattern: /Expected JSON object in Cursor hooks\.json/ },
+      { name: 'bad-hooks-field', content: '{"version":1,"hooks":[]}\n', pattern: /expected "hooks" to be a plain object/ },
+    ];
+
+    for (const tc of cases) {
+      const fakeHome = path.join(root, tc.name);
+      const cursorDir = path.join(fakeHome, '.cursor');
+      fs.mkdirSync(cursorDir, { recursive: true });
+      const hooksFile = path.join(cursorDir, 'hooks.json');
+      fs.writeFileSync(hooksFile, tc.content, 'utf8');
+
+      assert.throws(
+        () => syncCursorHarness({
+          rootDir: ROOT,
+          pluginId: 'neckbeard',
+          version: '0.3.12',
+          env: { HOME: fakeHome, USERPROFILE: fakeHome, PATH: '' },
+          home: fakeHome,
+          dryRun: false,
+        }),
+        tc.pattern
+      );
+      assert.strictEqual(
+        fs.readFileSync(hooksFile, 'utf8'),
+        tc.content,
+        `original hooks.json must be preserved untouched for ${tc.name}`
+      );
+    }
+
+    // Reject shell metacharacters, Windows cmd.exe expansion chars, control chars, and trailing backslash in adapter path
+    for (const badDir of [
+      '/tmp/evil$(id)/neckbeard',
+      '/tmp/evil;rm/neckbeard',
+      '/tmp/%TEMP%/neckbeard',
+      '/tmp/!PATH!/neckbeard',
+      '/tmp/evil^cmd/neckbeard',
+      '/tmp/evil\x07bell/neckbeard',
+      '/tmp/evil\x7fdel/neckbeard',
+    ]) {
+      assert.throws(
+        () => mergeCursorHooksJson({}, 'neckbeard', badDir),
+        /Unsafe Cursor hook adapter path/,
+        `mergeCursorHooksJson must reject unsafe path: ${JSON.stringify(badDir)}`
+      );
+      assert.throws(
+        () => assertSafeAdapterPath(badDir),
+        /Unsafe Cursor hook adapter path/,
+        `assertSafeAdapterPath must reject unsafe path: ${JSON.stringify(badDir)}`
+      );
+    }
+    assert.throws(
+      () => assertSafeAdapterPath('C:\\Users\\dev\\.cursor\\plugins\\neckbeard\\'),
+      /Unsafe Cursor hook adapter path/,
+      'assertSafeAdapterPath must reject trailing backslash'
+    );
+    assert.throws(
+      () => assertSafeAdapterPath('/tmp/adapter\\'),
+      /Unsafe Cursor hook adapter path/,
+      'assertSafeAdapterPath must reject POSIX path with trailing backslash'
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('findCursorBinary skips non-executable 0o644 file and finds 0o755 executable on POSIX', { skip: process.platform === 'win32' }, () => {
+  const root = fs.realpathSync(makeTmpDir('cursor-bin-'));
+  try {
+    const dirNonExec = path.join(root, 'bin-nonexec');
+    const dirExec = path.join(root, 'bin-exec');
+    fs.mkdirSync(dirNonExec, { recursive: true });
+    fs.mkdirSync(dirExec, { recursive: true });
+
+    const nonExecBin = path.join(dirNonExec, 'cursor');
+    const execBin = path.join(dirExec, 'cursor');
+    fs.writeFileSync(nonExecBin, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+    fs.chmodSync(nonExecBin, 0o644);
+    fs.writeFileSync(execBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.chmodSync(execBin, 0o755);
+
+    const found = findCursorBinary({
+      HOME: root,
+      PATH: `${dirNonExec}:${dirExec}`,
+    });
+    assert.strictEqual(found, execBin);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

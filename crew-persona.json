@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "neckbeard",
   "handle": "NeckBeard",
-  "version": "0.3.12",
+  "version": "0.3.13",
   "kind": "universal",
   "squad": "build",
   "pipelinePriority": 40,
@@ -37,5 +37,11 @@
   ],
   "memoryNamespace": "memory/agents/neckbeard",
   "enclaveAware": true,
-  "installerScript": "scripts/install-all.js"
+  "installerScript": "scripts/install-all.js",
+  "installerTargets": {
+    "schemaVersion": 1,
+    "flag": "--harness",
+    "format": "csv",
+    "harnesses": ["claude", "codex", "copilot", "cursor", "grok", "antigravity", "gemini", "pi", "opencode"]
+  }
 }

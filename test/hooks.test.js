@@ -4,6 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { spawnSync } = require('child_process');
 
 const { check, findSecret, findVibesTamper } = require('../hooks/guard');
@@ -438,6 +439,39 @@ test('per-boundary load envelopes, boundary-expansion drift detection, and risk:
   assert.strictEqual(notExpired.expired, false);
 });
 
+function hasNativeTypeScriptImport(features) {
+  const f = arguments.length > 0 ? features : process.features;
+  return Boolean(f && f.typescript);
+}
+
+function extractInlineScriptFromDashboardTs(sourceText) {
+  const match = String(sourceText || '').match(/<script>([\s\S]*?)<\/script>/);
+  if (!match || !match[1]) {
+    throw new Error('dashboard.ts missing inline <script> block');
+  }
+  const raw = match[1];
+  if (/(?<!\\)(?:\\\\)*`/.test(raw)) {
+    throw new Error('dashboard.ts inline <script> contains an unescaped backtick inside template literal');
+  }
+  if (/(?<!\\)(?:\\\\)*\$\{/.test(raw)) {
+    throw new Error('dashboard.ts inline <script> contains an unescaped template interpolation');
+  }
+  const unescaped = raw.replace(/\\([\\`$nrtbfv0])/g, (_, ch) => {
+    switch (ch) {
+      case 'n': return '\n';
+      case 'r': return '\r';
+      case 't': return '\t';
+      case 'b': return '\b';
+      case 'f': return '\f';
+      case 'v': return '\v';
+      case '0': return '\0';
+      default: return ch;
+    }
+  });
+  new vm.Script(unescaped);
+  return unescaped;
+}
+
 test('Pi/Oh My Pi status-bar extension and OpenCode/Kilo Code plugin adapter', async () => {
   const piMod = await import('../pi-extension/index.js');
   assert.strictEqual(typeof piMod.default, 'function');
@@ -491,18 +525,33 @@ test('Pi/Oh My Pi status-bar extension and OpenCode/Kilo Code plugin adapter', a
   assert.strictEqual(claudeRow.detected, true);
   assert.match(installer.formatSyncReport(dryReport), /NeckBeard Multi-Harness Installer & Updater/);
 
-  // Verify Claude Code AbovePrompt TypeScript modules (analyzer.ts & dashboard.ts) execute cleanly without runtime errors
-  const analyzerMod = await import('../hooks/band/analyzer.ts');
-  const dashboardMod = await import('../hooks/band/dashboard.ts');
-  assert.strictEqual(typeof analyzerMod.computeReusePercentage, 'function');
-  assert.strictEqual(typeof dashboardMod.renderDashboardHtml, 'function');
-  const renderedHtml = dashboardMod.renderDashboardHtml([], {}, Date.now());
-  assert.ok(renderedHtml.includes('NeckBeard Security &amp; Engineering Command Center'));
-  assert.ok(renderedHtml.includes('VIBES Protocol (.ai-audit/)'));
-  const vm = require('vm');
-  const tsScriptMatch = renderedHtml.match(/<script>([\s\S]*?)<\/script>/);
-  assert.ok(tsScriptMatch && tsScriptMatch[1], 'dashboard.ts emits inline script');
-  assert.doesNotThrow(() => new vm.Script(tsScriptMatch[1]), 'dashboard.ts inline script is valid JavaScript');
+  // Verify Claude Code AbovePrompt TypeScript modules (analyzer.ts & dashboard.ts) across all supported Node versions
+  const analyzerSrc = fs.readFileSync(path.join(HOOKS, 'band', 'analyzer.ts'), 'utf8');
+  const dashboardSrc = fs.readFileSync(path.join(HOOKS, 'band', 'dashboard.ts'), 'utf8');
+  assert.match(analyzerSrc, /^export function computeReusePercentage\(/m, 'analyzer.ts exports computeReusePercentage');
+  assert.strictEqual(
+    (analyzerSrc.match(/^\s*import\s+(?!type\b)/gm) || []).length,
+    0,
+    'analyzer.ts must have zero runtime imports'
+  );
+  assert.match(dashboardSrc, /^export function renderDashboardHtml\(/m, 'dashboard.ts exports renderDashboardHtml');
+  assert.ok(dashboardSrc.includes('NeckBeard Security &amp; Engineering Command Center'));
+  assert.ok(dashboardSrc.includes('VIBES Protocol (.ai-audit/)'));
+  const staticTsScript = extractInlineScriptFromDashboardTs(dashboardSrc);
+  if (hasNativeTypeScriptImport()) {
+    // Node 22.18+ / 23.6+ / 24+ natively strips TypeScript types; execute both modules and verify exact script parity.
+    const analyzerMod = await import('../hooks/band/analyzer.ts');
+    const dashboardMod = await import('../hooks/band/dashboard.ts');
+    assert.strictEqual(typeof analyzerMod.computeReusePercentage, 'function');
+    assert.strictEqual(typeof dashboardMod.renderDashboardHtml, 'function');
+    const renderedHtml = dashboardMod.renderDashboardHtml([], {}, Date.now());
+    assert.ok(renderedHtml.includes('NeckBeard Security &amp; Engineering Command Center'));
+    assert.ok(renderedHtml.includes('VIBES Protocol (.ai-audit/)'));
+    const tsScriptMatch = renderedHtml.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(tsScriptMatch && tsScriptMatch[1], 'dashboard.ts emits inline script');
+    assert.doesNotThrow(() => new vm.Script(tsScriptMatch[1]), 'dashboard.ts inline script is valid JavaScript');
+    assert.strictEqual(tsScriptMatch[1], staticTsScript, 'static dashboard.ts script extraction matches runtime renderDashboardHtml output');
+  }
   const bandImportMod = require('../hooks/band-import');
   const jsRenderedHtml = bandImportMod.generateCommandCenterHtml([], {}, Date.now());
   const jsScriptMatch = jsRenderedHtml.match(/<script>([\s\S]*?)<\/script>/);
@@ -1588,4 +1637,39 @@ test('TinFoil & dynamic DomainCraft peer store read-only integration, sanitizati
     fs.rmSync(outside, { recursive: true, force: true });
     fs.rmSync(crewDir, { recursive: true, force: true });
   }
+});
+
+test('band TypeScript verification supports Node 20 without native TS stripping and rejects broken inline scripts', () => {
+  assert.strictEqual(hasNativeTypeScriptImport(undefined), false);
+  assert.strictEqual(hasNativeTypeScriptImport({}), false);
+  assert.strictEqual(hasNativeTypeScriptImport({ typescript: false }), false);
+  assert.strictEqual(hasNativeTypeScriptImport({ typescript: 'strip' }), true);
+  assert.strictEqual(hasNativeTypeScriptImport({ typescript: 'transform' }), true);
+
+  // Valid template-literal inline script (with doubled \\n escape) compiles cleanly
+  const validSource = 'return `<html><script>var msg = \'line1\\\\nline2\';</script></html>`';
+  const extracted = extractInlineScriptFromDashboardTs(validSource);
+  assert.strictEqual(extracted, "var msg = 'line1\\nline2';");
+
+  // Hostile cases: unescaped backtick, single-backslash newline inside string, interpolation, bad JS syntax, missing script
+  assert.throws(
+    () => extractInlineScriptFromDashboardTs('return `<html><script>var x = `oops`;</script></html>`'),
+    /unescaped backtick/
+  );
+  assert.throws(
+    () => extractInlineScriptFromDashboardTs('return `<html><script>var x = ${evil};</script></html>`'),
+    /unescaped template interpolation/
+  );
+  assert.throws(
+    () => extractInlineScriptFromDashboardTs('return `<html><script>var msg = \'line1\\nline2\';</script></html>`'),
+    SyntaxError
+  );
+  assert.throws(
+    () => extractInlineScriptFromDashboardTs('return `<html><script>function broken( {</script></html>`'),
+    SyntaxError
+  );
+  assert.throws(
+    () => extractInlineScriptFromDashboardTs('return `<html><body>no script</body></html>`'),
+    /missing inline <script>/
+  );
 });

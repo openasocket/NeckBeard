@@ -3,10 +3,14 @@
 // atomic writes, guard telemetry counters, and hook I/O.
 // No dependencies, no network, writes only its own state files.
 
-const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
+const {
+  isPlainObject,
+  readRegularFileBounded,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
 const {
   OFFICIAL_CORE_PRIORITIES,
   CREW_PIPELINE_ORDER,
@@ -25,6 +29,7 @@ const {
 
 const LEVELS = ['lite', 'full', 'paranoid'];
 const DEFAULT_LEVEL = 'full';
+const MAX_STATE_BYTES = 1024 * 1024;
 
 function normalizeLevel(value) {
   const v = String(value || '').trim().toLowerCase();
@@ -51,11 +56,7 @@ function bandDir(env = process.env) {
 }
 
 function atomicWriteFile(filePath, content, mode = 0o600) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  const suffix = `${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-  const tmp = `${filePath}.${suffix}.tmp`;
-  fs.writeFileSync(tmp, content, { mode });
-  fs.renameSync(tmp, filePath);
+  writeAtomicNoFollow(filePath, content, 'NeckBeard state file', mode);
 }
 
 function estimateTokens(text) {
@@ -67,8 +68,13 @@ function defaultLevel(env = process.env) {
   const fromEnv = normalizeLevel(env.NECKBEARD_LEVEL);
   if (fromEnv) return fromEnv;
   try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(configBase(env), 'neckbeard', 'config.json'), 'utf8'));
-    return normalizeLevel(cfg.defaultLevel) || DEFAULT_LEVEL;
+    const raw = readRegularFileBounded(
+      path.join(configBase(env), 'neckbeard', 'config.json'),
+      MAX_STATE_BYTES,
+      'NeckBeard config'
+    );
+    const cfg = JSON.parse(raw);
+    return isPlainObject(cfg) ? (normalizeLevel(cfg.defaultLevel) || DEFAULT_LEVEL) : DEFAULT_LEVEL;
   } catch {
     return DEFAULT_LEVEL;
   }
@@ -91,7 +97,7 @@ function readLevel(sessionId, env = process.env) {
   const file = statePath(sessionId, env);
   if (file) {
     try {
-      const v = normalizeLevel(fs.readFileSync(file, 'utf8'));
+      const v = normalizeLevel(readRegularFileBounded(file, MAX_STATE_BYTES, 'session level'));
       if (v) return v;
     } catch { /* no state yet */ }
   }
@@ -118,12 +124,23 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
   try {
     const file = guardStatsPath(env);
     let data = { total: 0, sessions: {}, projects: {} };
-    try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* fresh */ }
+    try {
+      const parsed = JSON.parse(readRegularFileBounded(file, MAX_STATE_BYTES, 'guard stats'));
+      if (isPlainObject(parsed)) {
+        data = {
+          ...parsed,
+          total: Number(parsed.total) || 0,
+          sessions: isPlainObject(parsed.sessions) ? parsed.sessions : {},
+          projects: isPlainObject(parsed.projects) ? parsed.projects : {},
+        };
+      }
+    } catch { /* fresh */ }
     data.total = (Number(data.total) || 0) + 1;
     const sid = String(sessionId || 'default');
     const proj = path.basename(path.resolve(cwd || process.cwd())) || 'default';
     data.sessions[sid] = (Number(data.sessions[sid]) || 0) + 1;
-    if (!data.projects[proj]) data.projects[proj] = { blocks: 0, byKind: {} };
+    if (!isPlainObject(data.projects[proj])) data.projects[proj] = { blocks: 0, byKind: {} };
+    if (!isPlainObject(data.projects[proj].byKind)) data.projects[proj].byKind = {};
     data.projects[proj].blocks = (Number(data.projects[proj].blocks) || 0) + 1;
     data.projects[proj].byKind[kind] = (Number(data.projects[proj].byKind[kind]) || 0) + 1;
     atomicWriteFile(file, JSON.stringify(data), 0o600);
@@ -132,10 +149,17 @@ function recordGuardBlock(sessionId, kind, cwd = process.cwd(), env = process.en
 
 function readGuardStats(env = process.env) {
   try {
-    return JSON.parse(fs.readFileSync(guardStatsPath(env), 'utf8'));
-  } catch {
-    return { total: 0, sessions: {}, projects: {} };
-  }
+    const parsed = JSON.parse(readRegularFileBounded(guardStatsPath(env), MAX_STATE_BYTES, 'guard stats'));
+    if (isPlainObject(parsed)) {
+      return {
+        ...parsed,
+        total: Number(parsed.total) || 0,
+        sessions: isPlainObject(parsed.sessions) ? parsed.sessions : {},
+        projects: isPlainObject(parsed.projects) ? parsed.projects : {},
+      };
+    }
+  } catch { /* missing, symlink, oversized, or corrupt */ }
+  return { total: 0, sessions: {}, projects: {} };
 }
 
 // Hooks get one JSON object on stdin. Never hang the session on a stuck pipe or unbounded payload.
@@ -178,7 +202,8 @@ const SKILL = path.join(__dirname, '..', 'skills', 'neckbeard', 'SKILL.md');
 function rules(level) {
   let body;
   try {
-    body = fs.readFileSync(SKILL, 'utf8').replace(/^---[\s\S]*?---\s*/, '');
+    body = readRegularFileBounded(SKILL, MAX_STATE_BYTES, 'SKILL.md', path.join(__dirname, '..'))
+      .replace(/^---[\s\S]*?---\s*/, '');
   } catch {
     body = 'Smallest change that is correct, safe at the boundary it crosses, fast and scalable at a named load, simple for the end user, and finished. Never cut trust checks, object authorization, secret handling, or error handling that prevents data loss.';
   }

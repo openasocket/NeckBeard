@@ -4,8 +4,19 @@
 
 const fs = require('fs');
 const path = require('path');
+const {
+  assertNotSymlinkIfExists,
+  assertNoAncestorSymlinks,
+  assertNoSymlinksInTree,
+  readRegularFileBounded,
+  readJsonObjectBounded,
+  writeAtomicNoFollow,
+  copyTreeSafe,
+} = require('../lib/fs-safe');
 
 const CONTROL_CHAR_RE = /[\0\r\n]/;
+const MAX_GEMINI_MD_BYTES = 1024 * 1024;
+const MAX_MANIFEST_BYTES = 256 * 1024;
 const RULE_START = '<!-- crew-antigravity-1x:start -->';
 const RULE_END = '<!-- crew-antigravity-1x:end -->';
 
@@ -25,19 +36,6 @@ const ANTIGRAVITY_1X_RULE_BLOCK = [
 function assertValidPathArg(targetPath, label) {
   if (typeof targetPath !== 'string' || !targetPath.trim() || CONTROL_CHAR_RE.test(targetPath)) {
     throw new Error(`Invalid ${label}: expected a valid filesystem path`);
-  }
-}
-
-function inspectPathNoSymlink(targetPath) {
-  try {
-    const st = fs.lstatSync(targetPath);
-    if (st.isSymbolicLink()) {
-      throw new Error(`Refusing symlink target: ${targetPath}`);
-    }
-    return st;
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return null;
-    throw err;
   }
 }
 
@@ -68,15 +66,68 @@ function resolveAntigravityMode(options = {}, env = process.env) {
   return 'skills';
 }
 
-function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
+function reconcilePluginManifests(pluginDir, mode, hasActiveAgents, dryRun = false) {
+  const manifestPaths = [
+    path.join(pluginDir, 'plugin.json'),
+    path.join(pluginDir, '.cursor-plugin', 'plugin.json'),
+  ];
+  const manifestsUpdated = [];
+
+  for (const manifestPath of manifestPaths) {
+    assertNoAncestorSymlinks(manifestPath, 'plugin manifest', pluginDir);
+    const manifestStat = assertNotSymlinkIfExists(manifestPath, 'plugin manifest');
+    if (!manifestStat) continue;
+
+    const manifest = readJsonObjectBounded(manifestPath, MAX_MANIFEST_BYTES, 'plugin manifest', pluginDir);
+    let dirty = false;
+
+    if (mode === 'skills' && !hasActiveAgents) {
+      if (Object.prototype.hasOwnProperty.call(manifest, 'agents')) {
+        delete manifest.agents;
+        dirty = true;
+      }
+    } else if (mode === 'agents' && hasActiveAgents) {
+      if (manifest.agents !== './agents') {
+        manifest.agents = './agents';
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      manifestsUpdated.push(manifestPath);
+      if (!dryRun) {
+        writeAtomicNoFollow(
+          manifestPath,
+          JSON.stringify(manifest, null, 2) + '\n',
+          'plugin manifest',
+          0o644,
+          pluginDir
+        );
+      }
+    }
+  }
+
+  return manifestsUpdated;
+}
+
+function applyAntigravityPluginMode(pluginDir, mode = 'skills', opts = {}) {
   assertValidPathArg(pluginDir, 'pluginDir');
   const normalizedMode = mode === undefined
     ? 'skills'
     : normalizeAntigravityMode(mode, 'mode', { requireValue: true });
+  const dryRun = Boolean(opts && opts.dryRun);
 
-  const pluginStat = inspectPathNoSymlink(pluginDir);
+  assertNoAncestorSymlinks(pluginDir, 'pluginDir');
+  const pluginStat = assertNotSymlinkIfExists(pluginDir, 'pluginDir');
   if (!pluginStat) {
-    return { mode: normalizedMode, changed: false, state: 'missing', pluginDir };
+    return {
+      mode: normalizedMode,
+      changed: false,
+      state: 'missing',
+      action: 'missing',
+      pluginDir,
+      manifestsUpdated: [],
+    };
   }
   if (!pluginStat.isDirectory()) {
     throw new Error(`Expected directory at ${pluginDir}`);
@@ -85,8 +136,8 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
   const agentsDir = path.join(pluginDir, 'agents');
   const disabledDir = path.join(pluginDir, 'agents.disabled');
 
-  const agentsStat = inspectPathNoSymlink(agentsDir);
-  const disabledStat = inspectPathNoSymlink(disabledDir);
+  const agentsStat = assertNotSymlinkIfExists(agentsDir, 'agents directory');
+  const disabledStat = assertNotSymlinkIfExists(disabledDir, 'agents.disabled directory');
 
   if (agentsStat && !agentsStat.isDirectory()) {
     throw new Error(`Expected directory at ${agentsDir}`);
@@ -95,51 +146,64 @@ function applyAntigravityPluginMode(pluginDir, mode = 'skills') {
     throw new Error(`Expected directory at ${disabledDir}`);
   }
 
+  // Fail closed on any nested symlink in either source or destination tree before copying or swapping.
+  assertNoSymlinksInTree(agentsDir, 'agents directory');
+  assertNoSymlinksInTree(disabledDir, 'agents.disabled directory');
+
+  let dirChanged = false;
+  let state;
+  let hasActiveAgents;
+
   if (normalizedMode === 'skills') {
     if (agentsStat) {
-      fs.cpSync(agentsDir, disabledDir, { recursive: true, force: true, dereference: false });
-      fs.rmSync(agentsDir, { recursive: true, force: true });
-      return { mode: 'skills', changed: true, state: 'disabled', pluginDir, agentsDir, disabledDir };
+      if (!dryRun) {
+        copyTreeSafe(agentsDir, disabledDir, {
+          label: 'agents.disabled directory',
+          stopDir: pluginDir,
+        });
+        fs.rmSync(agentsDir, { recursive: true, force: true });
+      }
+      dirChanged = true;
+      state = 'disabled';
+    } else {
+      state = disabledStat ? 'disabled' : 'none';
     }
-    return {
-      mode: 'skills',
-      changed: false,
-      state: disabledStat ? 'disabled' : 'none',
-      pluginDir,
-      agentsDir,
-      disabledDir,
-    };
+    hasActiveAgents = false;
+  } else {
+    if (disabledStat) {
+      if (!dryRun) {
+        copyTreeSafe(disabledDir, agentsDir, {
+          label: 'agents directory',
+          stopDir: pluginDir,
+        });
+        fs.rmSync(disabledDir, { recursive: true, force: true });
+      }
+      dirChanged = true;
+      state = 'enabled';
+    } else {
+      state = agentsStat ? 'enabled' : 'none';
+    }
+    hasActiveAgents = Boolean(disabledStat || agentsStat);
   }
 
-  if (disabledStat) {
-    fs.cpSync(disabledDir, agentsDir, { recursive: true, force: true, dereference: false });
-    fs.rmSync(disabledDir, { recursive: true, force: true });
-    return { mode: 'agents', changed: true, state: 'enabled', pluginDir, agentsDir, disabledDir };
-  }
+  const manifestsUpdated = reconcilePluginManifests(pluginDir, normalizedMode, hasActiveAgents, dryRun);
+  const manifestChanged = manifestsUpdated.length > 0;
+  const changed = dirChanged || manifestChanged;
+
   return {
-    mode: 'agents',
-    changed: false,
-    state: agentsStat ? 'enabled' : 'none',
+    mode: normalizedMode,
+    changed,
+    state,
+    action: state,
     pluginDir,
     agentsDir,
     disabledDir,
+    manifestsUpdated,
   };
 }
 
-function writeFileAtomicSameDir(dirPath, targetPath, content, mode = 0o644) {
-  const tmpFile = path.join(
-    dirPath,
-    `.${path.basename(targetPath)}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`
-  );
-  try {
-    fs.writeFileSync(tmpFile, content, { encoding: 'utf8', mode });
-    fs.renameSync(tmpFile, targetPath);
-  } catch (err) {
-    try {
-      fs.rmSync(tmpFile, { force: true });
-    } catch {}
-    throw err;
-  }
+function writeFileAtomicSameDir(_dirPath, targetPath, content, mode = 0o644) {
+  return writeAtomicNoFollow(targetPath, content, path.basename(targetPath) || 'file', mode);
 }
 
 function upsertFencedBlock(existing, block) {
@@ -178,18 +242,20 @@ function syncAntigravityGlobalRule(home, mode = 'skills') {
   const geminiDir = path.join(home, '.gemini');
   const geminiMd = path.join(geminiDir, 'GEMINI.md');
 
-  const dirStat = inspectPathNoSymlink(geminiDir);
+  assertNoAncestorSymlinks(geminiDir, 'Antigravity config dir');
+  const dirStat = assertNotSymlinkIfExists(geminiDir, 'Antigravity config dir');
   if (dirStat && !dirStat.isDirectory()) {
     throw new Error(`Expected directory at ${geminiDir}`);
   }
-  const fileStat = inspectPathNoSymlink(geminiMd);
+  assertNoAncestorSymlinks(geminiMd, 'GEMINI.md');
+  const fileStat = assertNotSymlinkIfExists(geminiMd, 'GEMINI.md');
   if (fileStat && !fileStat.isFile()) {
     throw new Error(`Expected regular file at ${geminiMd}`);
   }
 
   if (normalizedMode === 'skills') {
     fs.mkdirSync(geminiDir, { recursive: true });
-    const existing = fileStat ? fs.readFileSync(geminiMd, 'utf8') : '';
+    const existing = fileStat ? readRegularFileBounded(geminiMd, MAX_GEMINI_MD_BYTES, 'GEMINI.md') : '';
     const next = upsertFencedBlock(existing, ANTIGRAVITY_1X_RULE_BLOCK);
     if (fileStat && existing === next) {
       return { mode: 'skills', changed: false, path: geminiMd };
@@ -202,7 +268,7 @@ function syncAntigravityGlobalRule(home, mode = 'skills') {
   if (!fileStat) {
     return { mode: 'agents', changed: false, path: geminiMd };
   }
-  const existing = fs.readFileSync(geminiMd, 'utf8');
+  const existing = readRegularFileBounded(geminiMd, MAX_GEMINI_MD_BYTES, 'GEMINI.md');
   const next = removeFencedBlock(existing);
   if (existing === next) {
     return { mode: 'agents', changed: false, path: geminiMd };

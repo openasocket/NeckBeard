@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const PITCH = 'Smallest change that is correct, safe at the boundary it crosses, fast and scalable at a named load, simple for the end user, and finished.';
@@ -117,6 +117,18 @@ test('crew-persona.json matches §4.5 locked schema, skills directory, and packa
   assert.strictEqual(persona.memoryNamespace, 'memory/agents/neckbeard');
   assert.strictEqual(persona.enclaveAware, true);
   assert.strictEqual(persona.installerScript, 'scripts/install-all.js');
+  const { SUPPORTED_HARNESSES } = require('../scripts/install-all');
+  assert.deepStrictEqual(persona.installerTargets, {
+    schemaVersion: 1,
+    flag: '--harness',
+    format: 'csv',
+    harnesses: ['claude', 'codex', 'copilot', 'cursor', 'grok', 'antigravity', 'gemini', 'pi', 'opencode'],
+  });
+  assert.deepStrictEqual(
+    [...persona.installerTargets.harnesses].sort(),
+    [...SUPPORTED_HARNESSES].sort(),
+    'crew-persona.json installerTargets.harnesses must have exact parity with SUPPORTED_HARNESSES'
+  );
 
   const actualSkills = fs
     .readdirSync(p('skills'), { withFileTypes: true })
@@ -497,4 +509,216 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
     encoding: 'utf8',
   }).trim();
   assert.strictEqual(ignored, 'rustygraphify-out/graph.json');
+});
+
+function assertWellFormedSvgXml(svgText, label) {
+  const trimmed = svgText.replace(/^\uFEFF/, '').trim();
+  const withoutXmlDecl = trimmed.replace(/^<\?xml\s+[\s\S]*?\?>\s*/, '');
+  assert.match(
+    withoutXmlDecl,
+    /^<svg\b[^>]*\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*>/,
+    `${label} must start with <svg ... xmlns="http://www.w3.org/2000/svg">`
+  );
+  assert.ok(withoutXmlDecl.endsWith('</svg>'), `${label} must close with </svg>`);
+
+  // Check XML comments for illegal '--' inside comment body or trailing '-'
+  const commentRe = /<!--([\s\S]*?)-->/g;
+  let cm;
+  while ((cm = commentRe.exec(withoutXmlDecl)) !== null) {
+    assert.ok(!cm[1].includes('--'), `${label} contains illegal "--" inside XML comment`);
+    assert.ok(!cm[1].endsWith('-'), `${label} contains illegal trailing "-" inside XML comment`);
+  }
+
+  // Strip CDATA sections before checking for unescaped '&'
+  const withoutCdata = withoutXmlDecl.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+  const unescapedAmp = /&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/;
+  assert.ok(!unescapedAmp.test(withoutCdata), `${label} contains unescaped "&"`);
+
+  // Verify balanced XML tags (ignoring comments, CDATA, processing instructions, DOCTYPE)
+  const stripped = withoutCdata
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\?[\s\S]*?\?>/g, '')
+    .replace(/<!DOCTYPE[\s\S]*?>/gi, '');
+  const tagRe = /<(\/?)([A-Za-z_][\w.:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g;
+  assert.ok(
+    !/[<>]/.test(stripped.replace(tagRe, '')),
+    `${label} contains stray unescaped "<" or ">" in XML text`
+  );
+  const stack = [];
+  let rootCount = 0;
+  let m;
+  while ((m = tagRe.exec(stripped)) !== null) {
+    const isClosing = m[1] === '/';
+    const tagName = m[2];
+    const isSelfClosing = m[4] === '/';
+    assert.ok(!(isClosing && isSelfClosing), `${label} has malformed closing self-closed tag </${tagName}/>`);
+    if (isClosing) {
+      assert.ok(stack.length > 0, `${label} has unmatched closing tag </${tagName}>`);
+      const expected = stack.pop();
+      assert.strictEqual(tagName, expected, `${label} mismatched closing tag </${tagName}>, expected </${expected}>`);
+    } else {
+      if (stack.length === 0) rootCount += 1;
+      if (!isSelfClosing) stack.push(tagName);
+    }
+  }
+  assert.strictEqual(stack.length, 0, `${label} has unclosed XML tag(s): ${stack.join(', ')}`);
+  assert.strictEqual(rootCount, 1, `${label} must have exactly one root <svg> element`);
+}
+
+test('all assets/*.svg files are valid UTF-8 and well-formed XML', () => {
+  const assetsDir = p('assets');
+  const svgFiles = fs
+    .readdirSync(assetsDir)
+    .filter((name) => name.endsWith('.svg'))
+    .sort();
+  assert.ok(svgFiles.length >= 2, `expected at least 2 SVG files in assets/, found ${svgFiles.length}`);
+  assert.ok(svgFiles.includes('badge.svg'), 'assets/badge.svg must exist');
+  assert.ok(svgFiles.includes('seal.svg'), 'assets/seal.svg must exist');
+
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const name of svgFiles) {
+    const rel = path.join('assets', name);
+    const abs = p(rel);
+    const rawBuf = fs.readFileSync(abs);
+    let text;
+    assert.doesNotThrow(() => {
+      text = decoder.decode(rawBuf);
+    }, `${rel} must be valid UTF-8`);
+
+    assertWellFormedSvgXml(text, rel);
+
+    const pyRes = spawnSync(
+      'python3',
+      ['-c', 'import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])', abs],
+      { encoding: 'utf8', timeout: 10000 }
+    );
+    if (!pyRes.error || pyRes.error.code !== 'ENOENT') {
+      assert.strictEqual(pyRes.status, 0, `python3 XML parse failed for ${rel}: ${pyRes.stderr}`);
+    }
+
+    const lintRes = spawnSync('xmllint', ['--noout', abs], { encoding: 'utf8', timeout: 10000 });
+    if (!lintRes.error || lintRes.error.code !== 'ENOENT') {
+      assert.strictEqual(lintRes.status, 0, `xmllint failed for ${rel}: ${lintRes.stderr}`);
+    }
+  }
+
+  // Hostile-input self-checks: validator must fail closed on malformed SVGs
+  assert.throws(
+    () => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg"><title>A & B</title></svg>', 'hostile-amp'),
+    /unescaped "&"/
+  );
+  assert.throws(
+    () => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg"><!-- bad -- comment --></svg>', 'hostile-comment'),
+    /illegal "--"/
+  );
+  assert.throws(
+    () => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg"><g><title>x</g></svg>', 'hostile-balance'),
+    /mismatched closing tag/
+  );
+  assert.throws(
+    () => assertWellFormedSvgXml('<svg width="10" height="10"></svg>', 'hostile-xmlns'),
+    /xmlns="http:\/\/www\.w3\.org\/2000\/svg"/
+  );
+  assert.throws(
+    () => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg"><title>1 < 2</title></svg>', 'hostile-lt'),
+    /stray unescaped "<" or ">"/
+  );
+  assert.throws(
+    () => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg"><title>2 > 1</title></svg>', 'hostile-gt'),
+    /stray unescaped "<" or ">"/
+  );
+});
+
+test('package.json files allowlist and .github/workflows/ci.yml hygiene', () => {
+  const pkg = readJson('package.json');
+  assert.ok(Array.isArray(pkg.files) && pkg.files.length > 0, 'package.json must declare a non-empty files allowlist');
+
+  for (const required of [
+    'AGENTS.md',
+    'INSTALL.md',
+    'LICENSE',
+    'README.md',
+    'SPEC.md',
+    'crew-persona.json',
+    'plugin.json',
+    'gemini-extension.json',
+    '.claude-plugin/',
+    '.codex-plugin/',
+    '.cursor-plugin/',
+    '.grok-plugin/',
+    '.github/plugin/',
+    '.github/copilot-instructions.md',
+    '.opencode/',
+    '.crew/sparks.example.yaml',
+    'agents/',
+    'assets/*.svg',
+    'docs/',
+    'hooks/',
+    'lib/',
+    'pi-extension/',
+    'rules/',
+    'scripts/',
+    'skills/',
+  ]) {
+    assert.ok(pkg.files.includes(required), `package.json files allowlist missing "${required}"`);
+  }
+
+  const normalizeEntry = (entry) =>
+    String(entry || '')
+      .replace(/^\.\//, '')
+      .replace(/\/+$/, '');
+  const normalizedFiles = pkg.files.map(normalizeEntry);
+
+  const excludedExact = new Set([
+    'assets',
+    'assets/*',
+    'assets/**',
+    'test',
+    '.neckbeard.json',
+    '.crew',
+    '.crew/flashmob',
+    'CLAUDE.md',
+    '.github',
+    '.github/workflows',
+    '.iconset',
+    '.maestro',
+    '.DS_Store',
+    'rustygraphify-out',
+  ]);
+  const excludedPrefixes = [
+    'test/',
+    '.crew/flashmob/',
+    '.github/workflows/',
+    '.iconset/',
+    '.maestro/',
+    'rustygraphify-out/',
+  ];
+  for (const entry of normalizedFiles) {
+    assert.ok(!excludedExact.has(entry), `package.json files allowlist must exclude "${entry}"`);
+    assert.ok(!/\.png$/i.test(entry), `package.json files allowlist must exclude PNG entry "${entry}"`);
+    assert.ok(!/(?:^|\/)\.DS_Store$/.test(entry), `package.json files allowlist must exclude .DS_Store entry "${entry}"`);
+    for (const prefix of excludedPrefixes) {
+      assert.ok(!entry.startsWith(prefix), `package.json files allowlist must exclude "${entry}" (matches "${prefix}")`);
+    }
+  }
+
+  assert.strictEqual(fs.existsSync(p('.github/workflows/ci.yml')), true, '.github/workflows/ci.yml must exist');
+  const ciYml = readText('.github/workflows/ci.yml');
+  assert.match(ciYml, /contents:\s*read/, 'ci.yml must declare read-only contents permission');
+  assert.match(ciYml, /persist-credentials:\s*false/, 'ci.yml checkout must set persist-credentials: false');
+  assert.match(ciYml, /timeout-minutes:\s*10/, 'ci.yml must set timeout-minutes: 10');
+  assert.ok(ciYml.includes('npm test'), 'ci.yml must run npm test');
+  assert.ok(ciYml.includes('npm pack --dry-run'), 'ci.yml must verify npm pack --dry-run');
+  assert.match(ciYml, /'20'/, 'ci.yml matrix must include Node 20');
+  assert.match(ciYml, /'22'/, 'ci.yml matrix must include Node 22');
+
+  const usesLines = ciYml.match(/^\s*-?\s*uses:\s*\S+/gm) || [];
+  assert.ok(usesLines.length >= 2, 'ci.yml must pin checkout and setup-node actions');
+  for (const line of usesLines) {
+    assert.match(
+      line,
+      /uses:\s+[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}\b/,
+      `ci.yml action must be SHA-pinned: ${line.trim()}`
+    );
+  }
 });

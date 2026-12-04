@@ -1,6 +1,6 @@
 {
   "name": "neckbeard",
-  "version": "0.3.12",
+  "version": "0.3.13",
   "private": true,
   "description": "Smallest change that is correct, safe at the boundary it crosses, fast and scalable at a named load, simple for the end user, and finished.",
   "license": "AGPL-3.0-only",
@@ -8,6 +8,33 @@
   "engines": {
     "node": ">=18"
   },
+  "files": [
+    "AGENTS.md",
+    "INSTALL.md",
+    "LICENSE",
+    "README.md",
+    "SPEC.md",
+    "crew-persona.json",
+    "plugin.json",
+    "gemini-extension.json",
+    ".claude-plugin/",
+    ".codex-plugin/",
+    ".cursor-plugin/",
+    ".grok-plugin/",
+    ".github/plugin/",
+    ".github/copilot-instructions.md",
+    ".opencode/",
+    ".crew/sparks.example.yaml",
+    "agents/",
+    "assets/*.svg",
+    "docs/",
+    "hooks/",
+    "lib/",
+    "pi-extension/",
+    "rules/",
+    "scripts/",
+    "skills/"
+  ],
   "pi": "./pi-extension/index.js",
   "bin": {
     "neckbeard-sync": "./scripts/install-all.js"

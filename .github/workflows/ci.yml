@@ -1,0 +1,52 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ['20', '22']
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm test
+      - name: Verify npm pack allowlist omits PNGs, tests, and local state
+        run: |
+          node -e '
+            const { execFileSync } = require("child_process");
+            const out = execFileSync("npm", ["pack", "--dry-run", "--json"], { encoding: "utf8" });
+            const parsed = JSON.parse(out);
+            const files = (parsed[0] && Array.isArray(parsed[0].files)) ? parsed[0].files.map((f) => f.path) : [];
+            if (files.length === 0) throw new Error("npm pack --dry-run returned no files");
+            const forbidden = files.filter((f) =>
+              /\.png$/i.test(f) ||
+              f.startsWith("test/") ||
+              f === ".neckbeard.json" ||
+              f.startsWith(".crew/flashmob/") ||
+              f.startsWith(".maestro/") ||
+              f.startsWith(".iconset/") ||
+              f.startsWith(".github/workflows/") ||
+              f.startsWith("rustygraphify-out/") ||
+              f === "CLAUDE.md" ||
+              f.endsWith(".DS_Store")
+            );
+            if (forbidden.length > 0) {
+              throw new Error("Forbidden files in npm pack: " + forbidden.join(", "));
+            }
+            console.log("Verified npm pack allowlist (" + files.length + " files, 0 forbidden).");
+          '

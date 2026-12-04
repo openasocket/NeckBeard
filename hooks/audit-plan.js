@@ -13,6 +13,7 @@ const {
   resolveFileCap,
   formatCapNotice,
   readProjectConfig,
+  extractPeerSecurityFindingFiles,
 } = require('./surface');
 
 const DEFAULT_MAX_CHUNK_FILES = 35;
@@ -383,18 +384,26 @@ function collectRiskSignals(rootReal, env = process.env) {
     }
   } catch { /* no .ai-audit/annotations.jsonl */ }
 
-  return { extFiles, intFiles, extSinks, intSinks, bridgeFiles, prismHighFiles };
+  const peerSecurityFiles = extractPeerSecurityFindingFiles(rootReal, env);
+  return { extFiles, intFiles, extSinks, intSinks, bridgeFiles, prismHighFiles, peerSecurityFiles };
 }
 
 function scoreFile(rel, signals) {
   const isBridge = signals.bridgeFiles.has(rel);
   const prismRisk = signals.prismHighFiles.get(rel) || 0;
   const isPrismHigh = prismRisk >= PRISM_HIGH_THRESHOLD;
+  const peerHit = signals.peerSecurityFiles ? signals.peerSecurityFiles.get(rel) || null : null;
+  const isPeerHigh = Boolean(peerHit && (peerHit.maxRank >= 3 || peerHit.verified));
   const isExt = signals.extFiles.has(rel);
   const isInt = signals.intFiles.has(rel);
 
   let riskScore = 0;
   const reasons = [];
+  if (peerHit) {
+    riskScore += (peerHit.maxRank >= 3 ? 110 : 50) + (peerHit.verified ? 15 : 0);
+    const detail = [peerHit.maxSeverity, peerHit.verification].filter(Boolean).join(',');
+    reasons.push(`peer:${peerHit.peerId}(${detail})`);
+  }
   if (isBridge) {
     riskScore += 100;
     const extList = [...(signals.extSinks.get(rel) || [])].sort(cmpAscii).join(',');
@@ -416,7 +425,8 @@ function scoreFile(rel, signals) {
     riskScore,
     isBridge,
     prismRisk: isPrismHigh ? prismRisk : 0,
-    hasHighRisk: isBridge || isPrismHigh,
+    peerSecurity: peerHit ? { peerId: peerHit.peerId, maxSeverity: peerHit.maxSeverity, verified: peerHit.verified, count: peerHit.count } : null,
+    hasHighRisk: isBridge || isPrismHigh || isPeerHigh,
     reasons,
   };
 }
@@ -508,6 +518,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
   const scoredChunks = merged.map((u) => {
     const bridgeFiles = [];
     const prismHighFiles = [];
+    const peerSecurityFiles = [];
     let maxRiskScore = 0;
     let totalRiskScore = 0;
     for (const f of u.files) {
@@ -515,6 +526,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
       totalRiskScore += f.riskScore;
       if (f.isBridge) bridgeFiles.push(f.path);
       if (f.prismRisk >= PRISM_HIGH_THRESHOLD) prismHighFiles.push({ path: f.path, riskScore: f.prismRisk });
+      if (f.peerSecurity) peerSecurityFiles.push({ path: f.path, ...f.peerSecurity });
     }
     return {
       primaryDir: u.primaryDir,
@@ -523,11 +535,13 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
       fileCount: u.files.length,
       bytes: u.bytes,
       oversizedSingleFile: u.oversizedSingleFile,
-      hasHighRisk: bridgeFiles.length > 0 || prismHighFiles.length > 0,
+      hasHighRisk: bridgeFiles.length > 0 || prismHighFiles.length > 0 || peerSecurityFiles.some((p) => p.maxSeverity === 'critical' || p.maxSeverity === 'high' || p.verified),
       bridgeCount: bridgeFiles.length,
       prismHighCount: prismHighFiles.length,
+      peerSecurityCount: peerSecurityFiles.length,
       bridgeFiles,
       prismHighFiles,
+      peerSecurityFiles,
       maxRiskScore,
       totalRiskScore,
     };
@@ -536,6 +550,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
   scoredChunks.sort((a, b) =>
     ((b.hasHighRisk ? 1 : 0) - (a.hasHighRisk ? 1 : 0)) ||
     (b.maxRiskScore - a.maxRiskScore) ||
+    (b.peerSecurityCount - a.peerSecurityCount) ||
     (b.bridgeCount - a.bridgeCount) ||
     (b.prismHighCount - a.prismHighCount) ||
     (b.totalRiskScore - a.totalRiskScore) ||
@@ -555,8 +570,10 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
     hasHighRisk: c.hasHighRisk,
     bridgeCount: c.bridgeCount,
     prismHighCount: c.prismHighCount,
+    peerSecurityCount: c.peerSecurityCount,
     bridgeFiles: c.bridgeFiles,
     prismHighFiles: c.prismHighFiles,
+    peerSecurityFiles: c.peerSecurityFiles,
     maxRiskScore: c.maxRiskScore,
     totalRiskScore: c.totalRiskScore,
     files: c.files.map((f) => ({
@@ -565,6 +582,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
       riskScore: f.riskScore,
       isBridge: f.isBridge,
       prismRisk: f.prismRisk,
+      peerSecurity: f.peerSecurity,
       reasons: f.reasons,
     })),
   }));
@@ -696,10 +714,13 @@ function buildAuditPlan(root = process.cwd(), opts = {}) {
   const tier = selectTier(inScopeFiles.length, inScopeBytes);
   const bridgeCount = inScopeFiles.filter((f) => f.isBridge).length;
   const prismHighCount = inScopeFiles.filter((f) => f.prismRisk >= PRISM_HIGH_THRESHOLD).length;
+  const peerSecurityCount = inScopeFiles.filter((f) => Boolean(f.peerSecurity)).length;
+  const focus = opts.security ? 'security' : 'all';
 
   return {
     root: rootReal,
     scope: scope || '.',
+    focus,
     source: enumRes.source,
     uncapped,
     cap: Number.isFinite(cap) ? cap : null,
@@ -725,6 +746,7 @@ function buildAuditPlan(root = process.cwd(), opts = {}) {
       chunkCount: chunks.length,
       bridgeFiles: bridgeCount,
       prismHighFiles: prismHighCount,
+      peerSecurityFiles: peerSecurityCount,
     },
     notRead: {
       summary: `${binaryAssets.length} binary asset(s) (${formatBytes(binaryBytes)})`,
@@ -965,24 +987,29 @@ function emitPlaybook(plan, outDir, opts = {}) {
     const phaseNum = String(g + 1).padStart(pad, '0');
     const docName = `AUDIT-${phaseNum}.md`;
     const group = chunkGroups[g];
+    const isSecurityOnly = plan.focus === 'security';
+    const guardrailText = isSecurityOnly
+      ? 'Chunk guardrail (security-only): Audit ONLY the files listed under each task against the Safe gate (trust boundaries, auth/authz, secrets/DLP, injection, path/symlink safety, CI/supply-chain, AI boundaries) with concrete exploit proof. Skip Fast@Load load targets, Done UX/cleanup, Nice-to-have lean nits, and repo-wide boilerplate (handled once in the final synthesis phase).'
+      : 'Chunk guardrail: Audit ONLY the files listed under each task against Safe, Fast at the named load, and Done with concrete failure proof. Skip repo-wide README, lockfile, and Refactor-vs-Rewrite boilerplate (handled once in the final synthesis phase).';
     const lines = [
-      `# NeckBeard Complete Audit — Phase ${phaseNum} (${group[0].id}..${group[group.length - 1].id})`,
+      `# NeckBeard ${isSecurityOnly ? 'Security-Only ' : ''}Complete Audit — Phase ${phaseNum} (${group[0].id}..${group[group.length - 1].id})`,
       '',
-      `Scope: \`${plan.scope}\` · In-scope total: ${plan.totals.inScopeFiles} files (${formatBytes(plan.totals.inScopeBytes)}) · Tier: \`${plan.tier}\``,
+      `Scope: \`${plan.scope}\` · Focus: \`${plan.focus || 'all'}\` · In-scope total: ${plan.totals.inScopeFiles} files (${formatBytes(plan.totals.inScopeBytes)}) · Tier: \`${plan.tier}\``,
       `Reports directory: \`${reportsLabel}\` · Manifest: \`${outLabel}/audit-plan.json\``,
       '',
-      'Chunk guardrail: Audit ONLY the files listed under each task against Safe, Fast at the named load, and Done with concrete failure proof. Skip repo-wide README, lockfile, and Refactor-vs-Rewrite boilerplate (handled once in the final synthesis phase).',
+      guardrailText,
       '',
     ];
 
     for (const ch of group) {
       const riskBits = [];
+      if (ch.peerSecurityCount > 0) riskBits.push(`${ch.peerSecurityCount} peer-security finding file(s)`);
       if (ch.bridgeCount > 0) riskBits.push(`${ch.bridgeCount} [ext]->[int] bridge(s)`);
       if (ch.prismHighCount > 0) riskBits.push(`${ch.prismHighCount} PRISM >= 0.60 hit(s)`);
       const riskLabel = riskBits.length ? ` [HIGH-RISK: ${riskBits.join(', ')}]` : '';
       const reportTarget = `${reportsLabel}/${ch.id}.md`;
       lines.push(
-        `- [ ] Audit ${ch.id} (${ch.fileCount} files, ${formatBytes(ch.bytes)}, primary dir \`${ch.primaryDir}\`)${riskLabel} and write the chunk report to \`${reportTarget}\`. Include concrete Must-fix / Should-fix / Nice-to-have findings (no artificial cap) and a \`## Files audited\` section listing every audited file path verbatim in backticks:`
+        `- [ ] Audit ${ch.id} (${ch.fileCount} files, ${formatBytes(ch.bytes)}, primary dir \`${ch.primaryDir}\`)${riskLabel} and write the chunk report to \`${reportTarget}\`. Include concrete ${isSecurityOnly ? 'Safe-gate Must-fix / Should-fix' : 'Must-fix / Should-fix / Nice-to-have'} findings (no artificial cap) and a \`## Files audited\` section listing every audited file path verbatim in backticks:`
       );
       for (const f of ch.files) {
         const tag = f.reasons.length ? ` (${f.reasons.join(', ')})` : '';
@@ -998,18 +1025,22 @@ function emitPlaybook(plan, outDir, opts = {}) {
 
   const synthNum = String(totalPhaseDocs).padStart(pad, '0');
   const synthName = `AUDIT-${synthNum}-SYNTHESIS.md`;
+  const isSecurityOnly = plan.focus === 'security';
   const uncappedArg = plan.uncapped ? ' --uncapped' : '';
   const scopeArg = plan.scope && plan.scope !== '.' ? ` --scope ${plan.scope}` : '';
+  const secArg = isSecurityOnly ? ' --security' : '';
   const synthLines = [
-    `# NeckBeard Complete Audit — Phase ${synthNum}: Coverage Proof & Final Synthesis`,
+    `# NeckBeard ${isSecurityOnly ? 'Security-Only ' : ''}Complete Audit — Phase ${synthNum}: Coverage Proof & Final Synthesis`,
     '',
     `Manifest: \`${outLabel}/audit-plan.json\` · Chunk reports: \`${reportsLabel}\``,
     `Excluded — Not read: ${plan.notRead.summary} · Not checked: ${plan.notChecked.summary}`,
     ...(plan.truncated && plan.capNotice ? ['', `WARNING: ${plan.capNotice}`] : []),
     '',
-    `- [ ] Verify 100% file coverage across all ${plan.totals.inScopeFiles} in-scope files by running \`node <neckbeard-root>/hooks/audit-plan.js .${scopeArg}${uncappedArg} --check-coverage ${reportsLabel}\` and confirming exit code 0 (0 missing files). If any files are missing, audit them into \`${reportsLabel}/CHUNK-MISSING.md\` and re-run \`--check-coverage\` until exit code 0.`,
+    `- [ ] Verify 100% file coverage across all ${plan.totals.inScopeFiles} in-scope files by running \`node <neckbeard-root>/hooks/audit-plan.js .${scopeArg}${uncappedArg}${secArg} --check-coverage ${reportsLabel}\` and confirming exit code 0 (0 missing files). If any files are missing, audit them into \`${reportsLabel}/CHUNK-MISSING.md\` and re-run \`--check-coverage\` until exit code 0.`,
     '',
-    `- [ ] Perform one repo-wide verification pass over top-level docs (\`README.md\`, \`AGENTS.md\`, \`CLAUDE.md\`, Copilot instructions), dependency manifests/lockfiles, CI workflows, \`.neckbeard.json\`, and \`.ai-audit/\` provenance integrity; run cross-file \`architecture.flows\` variant search for every confirmed Must-fix and Should-fix finding across all reports in \`${reportsLabel}\`; compute explicit \`E_patch\` vs. \`E_rewrite\` effort math; and write the consolidated final report to \`${outLabel}/REPORT.md\` (including exact \`Not read:\` binary and \`Not checked:\` vendored summaries, plus \`Audit commit\`, \`Audit tree\`, and \`Audit dirty\` copied from \`${outLabel}/audit-plan.json\`).`,
+    isSecurityOnly
+      ? `- [ ] Perform one repo-wide Safe-gate verification pass over security-relevant docs (\`README.md\`, \`AGENTS.md\`, \`CLAUDE.md\`, Copilot instructions), dependency manifests/lockfiles, CI workflows, \`.neckbeard.json\`, \`.tinfoil.json\` (when present), and \`.ai-audit/\` provenance integrity; run cross-file \`architecture.flows\` variant search for every confirmed Must-fix and Should-fix finding across all reports in \`${reportsLabel}\`; and write the consolidated final report to \`${outLabel}/REPORT.md\` (including exact \`Not read:\` binary and \`Not checked:\` vendored summaries, plus \`Audit commit\`, \`Audit tree\`, and \`Audit dirty\` copied from \`${outLabel}/audit-plan.json\`).`
+      : `- [ ] Perform one repo-wide verification pass over top-level docs (\`README.md\`, \`AGENTS.md\`, \`CLAUDE.md\`, Copilot instructions), dependency manifests/lockfiles, CI workflows, \`.neckbeard.json\`, and \`.ai-audit/\` provenance integrity; run cross-file \`architecture.flows\` variant search for every confirmed Must-fix and Should-fix finding across all reports in \`${reportsLabel}\`; compute explicit \`E_patch\` vs. \`E_rewrite\` effort math; and write the consolidated final report to \`${outLabel}/REPORT.md\` (including exact \`Not read:\` binary and \`Not checked:\` vendored summaries, plus \`Audit commit\`, \`Audit tree\`, and \`Audit dirty\` copied from \`${outLabel}/audit-plan.json\`).`,
     '',
   ];
   const synthPath = path.join(outReal, synthName);
@@ -1028,10 +1059,12 @@ function emitPlaybook(plan, outDir, opts = {}) {
 
 function formatPlanText(plan) {
   const t = plan.totals;
+  const focusLabel = plan.focus === 'security' ? ', focus: security' : '';
+  const peerLabel = t.peerSecurityFiles > 0 ? `, ${t.peerSecurityFiles} peer-security finding file(s)` : '';
   const lines = [
-    `NeckBeard Audit Plan (${plan.scope}, source: ${plan.source}, tier: ${plan.tier})`,
+    `NeckBeard Audit Plan (${plan.scope}, source: ${plan.source}, tier: ${plan.tier}${focusLabel})`,
     `Tracked: ${t.trackedFiles} files (${formatBytes(t.trackedBytes)}) | In-scope: ${t.inScopeFiles} files (${formatBytes(t.inScopeBytes)}) | Chunks: ${t.chunkCount} (bounds: <= ${plan.bounds.maxChunkFiles} files, <= ${formatBytes(plan.bounds.maxChunkBytes)})`,
-    `Priority risk hits: ${t.bridgeFiles} [ext]->[int] bridge file(s), ${t.prismHighFiles} PRISM >= 0.60 file(s)`,
+    `Priority risk hits: ${t.bridgeFiles} [ext]->[int] bridge file(s), ${t.prismHighFiles} PRISM >= 0.60 file(s)${peerLabel}`,
     `Not read: ${plan.notRead.summary}`,
     `Not checked: ${plan.notChecked.summary}`,
     `Audit commit: ${(plan.git && plan.git.commit) || '(none)'}`,
@@ -1044,6 +1077,7 @@ function formatPlanText(plan) {
   lines.push('Chunks (risk-ordered):');
   for (const ch of plan.chunks) {
     const flags = [];
+    if (ch.peerSecurityCount > 0) flags.push(`peer-sec=${ch.peerSecurityCount}`);
     if (ch.bridgeCount > 0) flags.push(`bridges=${ch.bridgeCount}`);
     if (ch.prismHighCount > 0) flags.push(`prism=${ch.prismHighCount}`);
     if (ch.oversizedSingleFile) flags.push('single-large-file');
@@ -1088,6 +1122,7 @@ function parseCliArgs(argv) {
     rootSet: false,
     json: false,
     uncapped: false,
+    security: false,
     scope: '',
     maxChunkFiles: DEFAULT_MAX_CHUNK_FILES,
     maxChunkBytes: DEFAULT_MAX_CHUNK_BYTES,
@@ -1103,6 +1138,7 @@ function parseCliArgs(argv) {
     if (a === '-h' || a === '--help') { opts.help = true; continue; }
     if (a === '--json') { opts.json = true; continue; }
     if (a === '--uncapped') { opts.uncapped = true; continue; }
+    if (a === '--security') { opts.security = true; continue; }
     if (a === '--scope') {
       const next = argv[++i];
       if (!next || next.startsWith('-')) throw new Error('Missing value for --scope');
@@ -1179,12 +1215,13 @@ if (require.main === module) {
     const cli = parseCliArgs(process.argv.slice(2));
     if (cli.help) {
       process.stdout.write(
-        'Usage: node hooks/audit-plan.js [repo-root] [--scope <rel>] [--max-files N] [--max-bytes N] [--uncapped] [--json] [--check-coverage <reports-dir>] [--emit-playbook [out-dir]] [--reports-dir <dir>]\n'
+        'Usage: node hooks/audit-plan.js [repo-root] [--scope <rel>] [--security] [--max-files N] [--max-bytes N] [--uncapped] [--json] [--check-coverage <reports-dir>] [--emit-playbook [out-dir]] [--reports-dir <dir>]\n'
       );
       process.exit(0);
     }
     const plan = buildAuditPlan(cli.root, {
       scope: cli.scope,
+      security: cli.security,
       maxChunkFiles: cli.maxChunkFiles,
       maxChunkBytes: cli.maxChunkBytes,
       uncapped: cli.uncapped ? true : undefined,

@@ -11,6 +11,7 @@
         "hooks/cursor-adapter.js->cli-in",
         "hooks/lib.js->cli-in",
         "hooks/memory.js->cli-in",
+        "hooks/rerun-plan.js->cli-in",
         "hooks/surface.js->http-in",
         "scripts/codex-config.js->cli-in",
         "scripts/install-all.js->cli-in"
@@ -48,9 +49,9 @@
         "hooks/lib.js->fs,serde",
         "hooks/memory.js->fs,serde",
         "hooks/prompt.js->fs",
+        "hooks/rerun-plan.js->fs,serde",
         "hooks/surface.js->sql,fs,serde",
-        "hooks/tooling.js->fs,serde",
-        "hooks/vibes.js->fs,serde"
+        "hooks/tooling.js->fs,serde"
       ],
       "exec": [
         "hooks/activation.js->crypto",
@@ -62,6 +63,7 @@
         "hooks/lib.js->crypto",
         "hooks/memory.js->crypto",
         "hooks/prompt.js->proc",
+        "hooks/rerun-plan.js->proc",
         "hooks/session-start.js->proc",
         "hooks/subagent-start.js->env",
         "hooks/surface.js->proc,crypto,env",
@@ -83,17 +85,18 @@
     }
   },
   "architecture": {
-    "fileCount": 26,
-    "moduleCount": 7,
-    "boundaryFileCount": 23,
-    "bridgeCount": 10,
+    "fileCount": 35,
+    "moduleCount": 8,
+    "boundaryFileCount": 24,
+    "bridgeCount": 11,
     "flowCount": 3,
     "modules": [
-      "hooks:gateway(15f,6b)",
+      "hooks:gateway(16f,7b)",
       "scripts:gateway(4f,2b)",
       "hooks/band:gateway(3f,2b)",
       ".github/workflows:pipeline(1f,0b)",
       ".opencode:persistence(1f,0b)",
+      "skills:core(8f,0b)",
       ".crew:core(1f,0b)",
       "pi-extension:core(1f,0b)"
     ],

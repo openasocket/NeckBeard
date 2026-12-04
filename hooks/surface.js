@@ -9,12 +9,19 @@ const os = require('os');
 const path = require('path');
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
+const {
+  appendNoFollow,
+  isPlainObject,
+  readRegularFileBounded,
+  writeAtomicNoFollow,
+} = require('../lib/fs-safe');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getDynamicPeerStoreFiles } = require('./ensemble');
 
 const BUDGET = Number(process.env.NECKBEARD_SURFACE_CHARS || 1500);
 const MAP_BUDGET = Number(process.env.NECKBEARD_MAP_CHARS || 1200);
 const DEFAULT_MAP_MAX_AGE_MS = Number(process.env.NECKBEARD_MAP_MAX_AGE_HOURS || 24) * 60 * 60 * 1000;
 const MAX_JSONL_LINE_BYTES = 4096;
+const MAX_CONFIG_BYTES = 1024 * 1024;
 
 // Sibling 13-Persona Crew Universe repo-local stores and shared PM intake queue.
 const CREW_PEER_FILES = Object.freeze(
@@ -366,9 +373,7 @@ function buildSurface(root, opts = {}) {
     let text;
     try {
       const full = path.join(root, f);
-      const st = fs.lstatSync(full);
-      if (!st.isFile() || st.size > MAX_BYTES) continue;
-      text = fs.readFileSync(full, 'utf8');
+      text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
     CATEGORIES.forEach(([, re], i) => { if (re.test(text)) hits[i].push(f); });
   }
@@ -438,9 +443,7 @@ function buildBoundaryMap(root = process.cwd(), maxPerCategory = 16, opts = {}) 
     let text;
     try {
       const full = path.join(root, f);
-      const st = fs.lstatSync(full);
-      if (!st.isFile() || st.size > MAX_BYTES) continue;
-      text = fs.readFileSync(full, 'utf8');
+      text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
 
     // External ingress (http-in, cli-in, webhook-in) & egress (http-out)
@@ -534,9 +537,7 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
     let text;
     try {
       const full = path.join(root, f);
-      const st = fs.lstatSync(full);
-      if (!st.isFile() || st.size > MAX_BYTES) continue;
-      text = fs.readFileSync(full, 'utf8');
+      text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
 
     fileContents.push({ file: f, mod, text });
@@ -895,10 +896,20 @@ function setGitExclude(root, excluded) {
     const excludeFile = path.join(root, '.git', 'info', 'exclude');
     if (!fs.existsSync(path.dirname(excludeFile))) return;
     let current = '';
-    try { current = fs.readFileSync(excludeFile, 'utf8'); } catch { /* empty */ }
+    try {
+      current = readRegularFileBounded(excludeFile, MAX_CONFIG_BYTES, '.git/info/exclude', root);
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') return;
+    }
     const lines = current.split('\n').filter((l) => l.trim() !== '.neckbeard.json');
     if (excluded) lines.push('.neckbeard.json');
-    fs.writeFileSync(excludeFile, lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n');
+    writeAtomicNoFollow(
+      excludeFile,
+      lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n',
+      '.git/info/exclude',
+      0o644,
+      root
+    );
   } catch { /* best-effort */ }
 }
 
@@ -906,14 +917,18 @@ function readProjectConfig(root = process.cwd(), env = process.env) {
   const localFile = localProjectFile(root, env);
   const sharedFile = sharedProjectFile(root);
   try {
-    if (fs.existsSync(localFile)) {
-      const localCfg = sanitizeProjectConfig(JSON.parse(fs.readFileSync(localFile, 'utf8')));
+    const raw = readRegularFileBounded(localFile, MAX_CONFIG_BYTES, 'local project config');
+    const parsed = JSON.parse(raw);
+    if (isPlainObject(parsed)) {
+      const localCfg = sanitizeProjectConfig(parsed);
       if (localCfg.shared === false) return localCfg;
     }
   } catch { /* fall through */ }
   try {
-    if (fs.existsSync(sharedFile)) {
-      return sanitizeProjectConfig(JSON.parse(fs.readFileSync(sharedFile, 'utf8')));
+    const raw = readRegularFileBounded(sharedFile, MAX_CONFIG_BYTES, '.neckbeard.json', root);
+    const parsed = JSON.parse(raw);
+    if (isPlainObject(parsed)) {
+      return sanitizeProjectConfig(parsed);
     }
   } catch { /* fall through */ }
   return null;
@@ -949,8 +964,7 @@ function writeProjectConfig(root = process.cwd(), patch = {}, env = process.env,
   const sharedFile = sharedProjectFile(root);
 
   if (merged.shared === false) {
-    fs.mkdirSync(path.dirname(localFile), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(localFile, JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 });
+    writeAtomicNoFollow(localFile, JSON.stringify(merged, null, 2) + '\n', 'local project config', 0o600);
     try { if (fs.existsSync(sharedFile)) fs.unlinkSync(sharedFile); } catch { /* ignore */ }
     try {
       execFileSync('git', ['rm', '--cached', '-f', '.neckbeard.json'], { cwd: root, stdio: 'ignore', timeout: 1500 });
@@ -958,7 +972,7 @@ function writeProjectConfig(root = process.cwd(), patch = {}, env = process.env,
     setGitExclude(root, true);
   } else {
     setGitExclude(root, false);
-    fs.writeFileSync(sharedFile, JSON.stringify(merged, null, 2) + '\n');
+    writeAtomicNoFollow(sharedFile, JSON.stringify(merged, null, 2) + '\n', '.neckbeard.json', 0o644, root);
     try { if (fs.existsSync(localFile)) fs.unlinkSync(localFile); } catch { /* ignore */ }
   }
   return merged;
@@ -1044,7 +1058,7 @@ function formatProjectContext(root = process.cwd(), env = process.env, opts = {}
     }
   }
   if (opts.includeCrewContext !== false) {
-    const crewLines = formatCrewContext(root);
+    const crewLines = formatCrewContext(root, env);
     if (crewLines) lines.push(crewLines);
   }
   const capNotice = liveMap.notice || (arch && arch.notice) || '';
@@ -1096,39 +1110,157 @@ function checkCrewStoreJson(rawText, fileName = '') {
   return null;
 }
 
-// Reads sibling Crew Universe stores (built-in 12 + dynamically registered Nth peers, plus .rainmaker-inbox.jsonl).
+const KNOWN_OPTIONAL_PEER_FILES = Object.freeze({
+  tinfoil: '.tinfoil.json',
+});
+const CORE_PEER_FORMAT_IDS = new Set([
+  'headhoncho', 'rainmaker', 'propellerhead', 'hipster', 'edgelord',
+  'infrasmith', 'storyteller', 'cloutchaser', 'userchamp', 'redline',
+  'measureup', 'dealmaker',
+]);
+const CLOSED_FINDING_STATUSES = new Set(['resolved', 'fixed', 'verified-fixed', 'false-positive', 'waived', 'closed']);
+const SEVERITY_RANK = Object.freeze({ critical: 4, high: 3, medium: 2, low: 1 });
+const MAX_PEER_FINDINGS_SCAN = 5000;
+const CONTROL_OR_BIDI_PEER_RE = /[\x00-\x1f\x7f\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
+
+function normalizePeerFindingFile(rawPath) {
+  let s = String(rawPath || '').trim().replace(/^\.\//, '');
+  if (!s || s.length > 240) return '';
+  if (CONTROL_OR_BIDI_PEER_RE.test(s) || /[<>$`\\]/.test(s)) return '';
+  if (s.startsWith('/') || /^[A-Za-z]:/.test(s) || s.includes('://')) return '';
+  const parts = s.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..')) return '';
+  return parts.join('/');
+}
+
+function summarizeSecurityPeerCounts(peerObj) {
+  const counts = isPlainObject(peerObj && peerObj.counts) ? peerObj.counts : null;
+  let critical = counts ? Math.max(0, Math.floor(Number(counts.critical) || 0)) : 0;
+  let high = counts ? Math.max(0, Math.floor(Number(counts.high) || 0)) : 0;
+  let medium = counts ? Math.max(0, Math.floor(Number(counts.medium) || 0)) : 0;
+  let low = counts ? Math.max(0, Math.floor(Number(counts.low) || 0)) : 0;
+  let dastVerified = counts ? Math.max(0, Math.floor(Number(counts.dastVerified ?? counts.verified) || 0)) : 0;
+  let openTotal = 0;
+
+  if (Array.isArray(peerObj && peerObj.findings)) {
+    let fCrit = 0;
+    let fHigh = 0;
+    let fMed = 0;
+    let fLow = 0;
+    let fDast = 0;
+    const limit = Math.min(peerObj.findings.length, MAX_PEER_FINDINGS_SCAN);
+    for (let i = 0; i < limit; i++) {
+      const f = peerObj.findings[i];
+      if (!isPlainObject(f)) continue;
+      const st = String(f.status || 'open').trim().toLowerCase();
+      if (CLOSED_FINDING_STATUSES.has(st)) continue;
+      openTotal += 1;
+      const sev = String(f.severity || '').trim().toLowerCase();
+      if (sev === 'critical') fCrit += 1;
+      else if (sev === 'high') fHigh += 1;
+      else if (sev === 'medium') fMed += 1;
+      else if (sev === 'low') fLow += 1;
+      const ver = String(f.verification || f.verificationStatus || '').trim().toLowerCase();
+      if (ver === 'dast-confirmed' || ver === 'verified-dast') fDast += 1;
+    }
+    if (!counts) {
+      critical = fCrit;
+      high = fHigh;
+      medium = fMed;
+      low = fLow;
+      dastVerified = fDast;
+    }
+  } else {
+    openTotal = critical + high + medium + low;
+  }
+  return { critical, high, medium, low, dastVerified, openTotal };
+}
+
+// Reads open security findings from registered security-auditor peers (including .tinfoil.json)
+// and returns Map<repoRelPosixPath, { peerId, maxSeverity, maxRank, verified, verification, count }>.
+function extractPeerSecurityFindingFiles(root = process.cwd(), env = process.env) {
+  const { peers } = readCrewPeerStores(root, env);
+  const byFile = new Map();
+  for (const [peerId, peerObj] of Object.entries(peers)) {
+    if (!isPlainObject(peerObj) || !Array.isArray(peerObj.findings)) continue;
+    const limit = Math.min(peerObj.findings.length, MAX_PEER_FINDINGS_SCAN);
+    for (let i = 0; i < limit; i++) {
+      const f = peerObj.findings[i];
+      if (!isPlainObject(f)) continue;
+      const st = String(f.status || 'open').trim().toLowerCase();
+      if (CLOSED_FINDING_STATUSES.has(st)) continue;
+      const rel = normalizePeerFindingFile(f.file || f.filePath || f.path || '');
+      if (!rel) continue;
+      const rawSev = String(f.severity || 'medium').trim().toLowerCase();
+      const sev = Object.prototype.hasOwnProperty.call(SEVERITY_RANK, rawSev) ? rawSev : 'medium';
+      const rank = SEVERITY_RANK[sev];
+      const rawVer = String(f.verification || f.verificationStatus || '').trim().toLowerCase();
+      const verified = rawVer === 'dast-confirmed' || rawVer === 'sast-confirmed' || rawVer === 'verified-dast' || rawVer === 'verified-sast';
+      const verTag = (rawVer === 'dast-confirmed' || rawVer === 'verified-dast')
+        ? 'dast-confirmed'
+        : ((rawVer === 'sast-confirmed' || rawVer === 'verified-sast') ? 'sast-confirmed' : '');
+      const prev = byFile.get(rel);
+      if (!prev) {
+        byFile.set(rel, {
+          peerId,
+          maxSeverity: sev,
+          maxRank: rank,
+          verified,
+          verification: verTag,
+          count: 1,
+        });
+      } else {
+        prev.count += 1;
+        if (rank > prev.maxRank) {
+          prev.maxRank = rank;
+          prev.maxSeverity = sev;
+          prev.peerId = peerId;
+        }
+        if (verified && !prev.verified) {
+          prev.verified = true;
+          prev.verification = verTag;
+        } else if (verTag === 'dast-confirmed') {
+          prev.verification = 'dast-confirmed';
+        }
+      }
+    }
+  }
+  return byFile;
+}
+
+// Reads sibling Crew Universe stores (built-in 12 + dynamically registered Nth peers + known optional peers, plus .rainmaker-inbox.jsonl).
 function readCrewPeerStores(root = process.cwd(), env = process.env) {
   const peers = {};
-  const peerFileMap = getDynamicPeerStoreFiles('neckbeard', env);
+  const peerFileMap = {
+    ...KNOWN_OPTIONAL_PEER_FILES,
+    ...getDynamicPeerStoreFiles('neckbeard', env),
+  };
   for (const [key, relFile] of Object.entries(peerFileMap)) {
     const fp = path.join(root, relFile);
-    if (!fs.existsSync(fp)) continue;
     try {
-      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) peers[key] = parsed;
-    } catch { /* ignore malformed peer store */ }
+      const parsed = JSON.parse(readRegularFileBounded(fp, MAX_CONFIG_BYTES, relFile, root));
+      if (isPlainObject(parsed)) peers[key] = parsed;
+    } catch { /* ignore missing, symlinked, oversized, or malformed peer store */ }
   }
   const inboxPath = path.join(root, RAINMAKER_INBOX_FILE);
   let inboxPending = 0;
-  if (fs.existsSync(inboxPath)) {
-    try {
-      const raw = fs.readFileSync(inboxPath, 'utf8');
-      for (const line of raw.split('\n')) {
-        const t = line.trim();
-        if (!t.startsWith('{')) continue;
-        try {
-          const item = JSON.parse(t);
-          if (!item.status || item.status === 'pending' || item.status === 'proposed') inboxPending++;
-        } catch {}
-      }
-    } catch {}
-  }
+  try {
+    const raw = readRegularFileBounded(inboxPath, MAX_CONFIG_BYTES, RAINMAKER_INBOX_FILE, root);
+    for (const line of raw.split('\n')) {
+      const t = line.trim();
+      if (!t.startsWith('{')) continue;
+      try {
+        const item = JSON.parse(t);
+        if (isPlainObject(item) && (!item.status || item.status === 'pending' || item.status === 'proposed')) inboxPending++;
+      } catch {}
+    }
+  } catch {}
   return { peers, inboxPending };
 }
 
 // Formats a concise, sanitized summary of active sibling Crew stores for SessionStart / SubagentStart.
-function formatCrewContext(root = process.cwd()) {
-  const { peers, inboxPending } = readCrewPeerStores(root);
+function formatCrewContext(root = process.cwd(), env = process.env) {
+  const { peers, inboxPending } = readCrewPeerStores(root, env);
   const parts = [];
   if (peers.headhoncho) {
     const hh = peers.headhoncho;
@@ -1202,6 +1334,34 @@ function formatCrewContext(root = process.cwd()) {
     const status = sanitizeLoad(String(dm.pipelineStatus || dm.status || dm.activeCampaign || 'armed')).slice(0, 28);
     parts.push(`DealMaker(Quinn): ${status}`);
   }
+  if (peers.tinfoil) {
+    const tf = peers.tinfoil;
+    const c = summarizeSecurityPeerCounts(tf);
+    const sevBits = [];
+    if (c.critical > 0) sevBits.push(`${c.critical} critical`);
+    if (c.high > 0) sevBits.push(`${c.high} high`);
+    if (sevBits.length === 0 && c.openTotal > 0) sevBits.push(`${c.openTotal} open`);
+    const summary = sevBits.length > 0
+      ? `${sevBits.join(', ')}${c.dastVerified > 0 ? ` (${c.dastVerified} DAST-verified)` : ''}`
+      : sanitizeLoad(String(tf.posture || tf.status || '0 open')).slice(0, 28);
+    const alter = String(tf.persona || '').toLowerCase() === 'petra' ? 'Petra' : 'Pete';
+    parts.push(`TinFoil(${alter}): ${summary}`);
+  }
+  let extraDynamic = 0;
+  for (const [peerId, peerObj] of Object.entries(peers)) {
+    if (CORE_PEER_FORMAT_IDS.has(peerId) || peerId === 'tinfoil' || extraDynamic >= 4) continue;
+    extraDynamic += 1;
+    if (isPlainObject(peerObj.counts) || Array.isArray(peerObj.findings)) {
+      const c = summarizeSecurityPeerCounts(peerObj);
+      const label = c.critical > 0 || c.high > 0
+        ? `${c.critical}C/${c.high}H open`
+        : `${c.openTotal} open`;
+      parts.push(`${peerId}: ${label}`);
+    } else {
+      const st = sanitizeLoad(String(peerObj.status || peerObj.posture || 'active')).slice(0, 28);
+      parts.push(`${peerId}: ${st}`);
+    }
+  }
   return parts.length > 0 ? `Crew Peers [active] ${parts.join(' | ')}` : '';
 }
 
@@ -1228,7 +1388,7 @@ function appendCrewInboxProposal(root = process.cwd(), proposal = {}) {
     record.summary = record.summary.slice(0, 120);
   }
   const safeLine = JSON.stringify(record).replace(/\r/g, '') + '\n';
-  fs.appendFileSync(fp, safeLine, 'utf8');
+  appendNoFollow(fp, safeLine, RAINMAKER_INBOX_FILE, 0o644, root);
   return record;
 }
 
@@ -1254,6 +1414,7 @@ module.exports = {
   checkCrewStoreJson,
   readCrewPeerStores,
   formatCrewContext,
+  extractPeerSecurityFindingFiles,
   appendCrewInboxProposal,
   CREW_PEER_FILES,
   RAINMAKER_INBOX_FILE,

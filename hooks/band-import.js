@@ -11,11 +11,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { readRegularFileBounded, writeAtomicNoFollow } = require('../lib/fs-safe');
 const { claudeDir, bandDir, configBase, readGuardStats } = require('./lib');
 const { hasVibes, readVibesTelemetry, extractCleanTextSummary } = require('./vibes');
 const { buildBoundaryMap, buildArchitectureMap, detectBoundaryDrift, flattenBoundaries, readProjectConfig } = require('./surface');
 
 const STALE_TITLE_RE = /^(?:#\s*(?:Context|Instructions|Overview|Task|Tasks|Prior Conversation)|Interactive coding session$)/i;
+const MAX_SESSION_JSONL_BYTES = 32 * 1024 * 1024;
+const MAX_TELEMETRY_JSONL_BYTES = 50 * 1024 * 1024;
 
 function extractSessionTaskTitle(sessionTitle, firstUserText, lastAssistantText) {
   if (sessionTitle && !STALE_TITLE_RE.test(sessionTitle)) return sessionTitle;
@@ -105,9 +108,8 @@ function loadEmbeddedMascotDataUri() {
 function parseJsonlSessionFile(filePath) {
   let content = '';
   try {
-    const st = fs.statSync(filePath);
-    if (!st.isFile() || st.size === 0 || st.size > 32 * 1024 * 1024) return null;
-    content = fs.readFileSync(filePath, 'utf8');
+    content = readRegularFileBounded(filePath, MAX_SESSION_JSONL_BYTES, 'session JSONL');
+    if (!content) return null;
   } catch {
     return null;
   }
@@ -213,15 +215,8 @@ function parseJsonlSessionFile(filePath) {
   };
 }
 
-function atomicWriteFileSync(targetPath, content) {
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  fs.writeFileSync(tmpPath, content);
-  try {
-    fs.renameSync(tmpPath, targetPath);
-  } catch (err) {
-    try { fs.unlinkSync(tmpPath); } catch {}
-    throw err;
-  }
+function atomicWriteFileSync(targetPath, content, mode = 0o600) {
+  writeAtomicNoFollow(targetPath, content, 'telemetry file', mode);
 }
 
 function readExistingJsonlRecords(jsonlPath) {
@@ -231,8 +226,8 @@ function readExistingJsonlRecords(jsonlPath) {
   const candidateFiles = [path.join(dir, 'sessions.snapshot.jsonl'), jsonlPath];
   for (const filePath of candidateFiles) {
     try {
-      if (!fs.existsSync(filePath)) continue;
-      for (const line of fs.readFileSync(filePath, 'utf8').split('\n')) {
+      const raw = readRegularFileBounded(filePath, MAX_TELEMETRY_JSONL_BYTES, 'telemetry JSONL');
+      for (const line of raw.split('\n')) {
         const t = line.trim();
         if (!t.startsWith('{')) continue;
         try {
@@ -1529,7 +1524,6 @@ function collectAndBuild(cwd = process.cwd(), env = process.env) {
 
   try {
     const legacyBandDir = path.join(configBase(env), 'neckbeard', 'band');
-    fs.mkdirSync(legacyBandDir, { recursive: true });
     atomicWriteFileSync(path.join(legacyBandDir, 'board.html'), html);
   } catch {}
 

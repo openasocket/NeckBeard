@@ -3,3 +3,4 @@
 .sloptimize/
 /rustygraphify-out/
 node_modules/
+rustygraphify-out/

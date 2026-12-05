@@ -804,9 +804,11 @@ test('Class 7: tryAutoPull skips non-main branch, missing origin, and dirty tree
 
     fs.mkdirSync(seedRepo, { recursive: true });
     git(seedRepo, ['init', '-b', 'main']);
+    git(seedRepo, ['config', 'commit.gpgsign', 'false']);
+    git(seedRepo, ['config', 'tag.gpgSign', 'false']);
     fs.writeFileSync(path.join(seedRepo, 'README.md'), 'v1\n');
     git(seedRepo, ['add', 'README.md']);
-    git(seedRepo, ['commit', '-m', 'init v1']);
+    git(seedRepo, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'init v1']);
     git(seedRepo, ['remote', 'add', 'origin', bareRemote]);
     git(seedRepo, ['push', '-u', 'origin', 'main']);
 
@@ -817,7 +819,7 @@ test('Class 7: tryAutoPull skips non-main branch, missing origin, and dirty tree
     // Push a second commit from seedRepo so origin/main is ahead of workRepo
     fs.writeFileSync(path.join(seedRepo, 'README.md'), 'v2\n');
     git(seedRepo, ['add', 'README.md']);
-    git(seedRepo, ['commit', '-m', 'update v2']);
+    git(seedRepo, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'update v2']);
     git(seedRepo, ['push', 'origin', 'main']);
     const shaV2 = git(seedRepo, ['rev-parse', 'HEAD']);
     assert.notStrictEqual(shaV1, shaV2);

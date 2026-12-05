@@ -539,17 +539,56 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
     assert.ok(!text.includes('dev-' + 'shit'), `${rel} must not contain local workspace paths`);
   }
 
-  // (c) .gitignore protects /rustygraphify-out/
+  // (c) .gitignore protects local tool/scratch artifacts
   const gitignoreLines = readText('.gitignore')
     .split(/\r?\n/)
     .map((l) => l.trim());
   assert.ok(gitignoreLines.includes('/rustygraphify-out/'), '.gitignore must include /rustygraphify-out/');
+  assert.ok(gitignoreLines.includes('.crew/flashmob/'), '.gitignore must include .crew/flashmob/');
+  assert.ok(gitignoreLines.includes('/CLAUDE.md'), '.gitignore must include /CLAUDE.md');
 
-  const ignored = execFileSync('git', ['check-ignore', '--no-index', 'rustygraphify-out/graph.json'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  }).trim();
-  assert.strictEqual(ignored, 'rustygraphify-out/graph.json');
+  for (const samplePath of ['rustygraphify-out/graph.json', '.crew/flashmob/run.json', 'CLAUDE.md']) {
+    const ignored = execFileSync('git', ['check-ignore', '--no-index', samplePath], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    }).trim();
+    assert.strictEqual(ignored, samplePath);
+  }
+});
+
+test('ephemeral git commits in test/*.test.js disable commit.gpgsign so global GPG/SSH signing never hangs tests', () => {
+  const unsafeCommitLineRe = /\b(?:execFileSync|spawnSync|git)\s*\([^;\n]*\[\s*['"]commit['"]/;
+  const testDir = p('test');
+  const testFiles = fs
+    .readdirSync(testDir)
+    .filter((f) => f.endsWith('.test.js') && f !== 'portable.test.js')
+    .sort();
+
+  for (const file of testFiles) {
+    const lines = readText(path.join('test', file)).split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (unsafeCommitLineRe.test(line)) {
+        assert.fail(
+          `test/${file}:${idx + 1} invokes git commit without -c commit.gpgsign=false (hangs under global commit.gpgsign=true): ${line.trim()}`
+        );
+      }
+    });
+  }
+
+  // Hostile-input self-check: detector must catch raw ['commit', ...] calls
+  assert.ok(
+    unsafeCommitLineRe.test("execFileSync('git', ['commit', '-q', '-m', msg], { cwd: repo });"),
+    'detector must catch unsigned-unprotected execFileSync git commit'
+  );
+  assert.ok(
+    unsafeCommitLineRe.test("git(seedRepo, ['commit', '-m', 'init v1']);"),
+    'detector must catch unsigned-unprotected git helper commit'
+  );
+  assert.strictEqual(
+    unsafeCommitLineRe.test("git(seedRepo, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'init v1']);"),
+    false,
+    'detector must accept -c commit.gpgsign=false git commit'
+  );
 });
 
 function assertWellFormedSvgXml(svgText, label) {

@@ -27,6 +27,8 @@ function initGitRepo(dir) {
   execFileSync('git', ['init', '-q'], { cwd: dir });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir });
+  execFileSync('git', ['config', 'tag.gpgSign', 'false'], { cwd: dir });
 }
 
 function writeFileRel(root, rel, content) {

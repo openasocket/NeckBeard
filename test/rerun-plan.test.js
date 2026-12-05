@@ -24,6 +24,8 @@ function initGitRepo(dir) {
   execFileSync('git', ['init', '-q'], { cwd: dir });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: dir });
+  execFileSync('git', ['config', 'tag.gpgSign', 'false'], { cwd: dir });
 }
 
 function writeFileRel(root, rel, content) {
@@ -35,7 +37,7 @@ function writeFileRel(root, rel, content) {
 
 function commitAll(repo, message) {
   execFileSync('git', ['add', '-A'], { cwd: repo });
-  execFileSync('git', ['commit', '-q', '-m', message], { cwd: repo });
+  execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message], { cwd: repo });
   return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
 }
 

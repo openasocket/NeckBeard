@@ -3,8 +3,9 @@
 .sloptimize/
 /rustygraphify-out/
 node_modules/
-rustygraphify-out/
 .ai-audit/
+.crew/flashmob/
+/CLAUDE.md
 .agents/hooks.json
 .agents/mcp_config.json
 *.vibes-backup.json

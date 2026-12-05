@@ -21,6 +21,7 @@
         "hooks/surface.js->http-out"
       ],
       "supply": [
+        ".github/workflows/ci.yml->ci",
         ".github/workflows/test.yml->ci"
       ]
     },
@@ -46,7 +47,7 @@
         "hooks/cursor-adapter.js->serde",
         "hooks/ensemble.js->fs,serde",
         "hooks/guard.js->sql,fs,serde",
-        "hooks/lib.js->fs,serde",
+        "hooks/lib.js->serde",
         "hooks/memory.js->fs,serde",
         "hooks/prompt.js->fs",
         "hooks/rerun-plan.js->fs,serde",
@@ -67,6 +68,7 @@
         "hooks/session-start.js->proc",
         "hooks/subagent-start.js->env",
         "hooks/surface.js->proc,crypto,env",
+        "lib/fs-safe.js->crypto",
         "scripts/codex-config.js->proc",
         "scripts/install-all.js->proc"
       ],
@@ -85,24 +87,28 @@
     }
   },
   "architecture": {
-    "fileCount": 35,
-    "moduleCount": 8,
-    "boundaryFileCount": 24,
+    "fileCount": 37,
+    "moduleCount": 9,
+    "boundaryFileCount": 26,
     "bridgeCount": 11,
-    "flowCount": 3,
+    "flowCount": 6,
     "modules": [
       "hooks:gateway(16f,7b)",
       "scripts:gateway(4f,2b)",
       "hooks/band:gateway(3f,2b)",
-      ".github/workflows:pipeline(1f,0b)",
+      ".github/workflows:pipeline(2f,0b)",
       ".opencode:persistence(1f,0b)",
+      "lib:persistence(1f,0b)",
       "skills:core(8f,0b)",
       ".crew:core(1f,0b)",
       "pi-extension:core(1f,0b)"
     ],
     "flows": [
+      ".opencode->lib",
       ".opencode->hooks",
+      "hooks->lib",
       "pi-extension->hooks",
+      "scripts->lib",
       "scripts->hooks"
     ]
   }

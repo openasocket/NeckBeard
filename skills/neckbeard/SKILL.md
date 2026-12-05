@@ -45,7 +45,7 @@ A risk: comment may defer a cache or a queue. It may not defer a trust check or 
 Levels (`/neckbeard` `lite|full|paranoid|off`, default `full`): lite skips, full all, paranoid cuts bloat.
 Skills: `/neckbeard-{review,audit,rerun,debt,map,gain,memory}`. Wire: `[NECKBEARD-GATE]`,`[NECKBEARD-DONE]`,`[CREW-PUSHBACK]`,`[CREW-SYNC]`. Sparks: `.crew/sparks.yaml`.
 
-## Git Commit Trailer
+## Git Commits & Releases
 
-Enabled by default (skip if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false` in `.crew.json` / `$CREW_CONFIG_DIR/registry.json`). When creating a git commit for work NeckBeard contributed to, append **one** single-line `Crew:` trailer (strip the repeated `neckbeard-` skill prefix; omit root skill; combine multiple personas on one line linking `https://thecrewis.here`):
-`Crew: NeckBeard (<short-skill>) <https://thecrewis.here/neckbeard>` or `Crew: NeckBeard <https://thecrewis.here/neckbeard>`
+- **Commits:** Subject + bulleted body (changes & verification; no bare 1-liners) + 1 `Crew:` trailer (`Crew: NeckBeard <https://thecrewis.here/neckbeard>`, `(<short-skill>)`, or `plan.gitTrailer`; skip only if `CREW_GIT_TRAILERS=0`/`"gitTrailers": false`).
+- **Releases:** Explicit Markdown `--notes`/`--notes-file` (`## What's Changed`, highlights, commits, verification, `**Full Changelog**`); never bare `--generate-notes`.

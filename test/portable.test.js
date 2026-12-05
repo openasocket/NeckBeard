@@ -231,6 +231,47 @@ test('core ruleset parity, line limits, required sentences, and forbidden terms'
     }
   }
 
+  // Crew Fleet Policy — Mandatory Git Commit Trailer, Structured Commit Notes & Explicit Release Notes
+  for (const policyDoc of [
+    'AGENTS.md',
+    'skills/neckbeard/SKILL.md',
+    'agents/neckbeard.md',
+    'rules/neckbeard.mdc',
+    '.github/copilot-instructions.md',
+    'docs/crew-protocol.md',
+    'SPEC.md',
+  ]) {
+    const text = readText(policyDoc);
+    for (const token of [
+      'Crew:',
+      'https://thecrewis.here/neckbeard',
+      'plan.gitTrailer',
+      'CREW_GIT_TRAILERS=0',
+      '"gitTrailers": false',
+      'bulleted body',
+      '--notes',
+      "## What's Changed",
+      '**Full Changelog**',
+      '--generate-notes',
+    ]) {
+      assert.ok(text.includes(token), `${policyDoc} missing commit/release policy token: ${token}`);
+    }
+  }
+
+  // Verify every skill frontmatter keeps disable-model-invocation: true and description <= 140 UTF-8 bytes
+  for (const dir of fs.readdirSync(p('skills'), { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    const rel = path.join('skills', dir.name, 'SKILL.md');
+    const raw = readText(rel);
+    const fmMatch = raw.match(/^---\n([\s\S]*?)\n---/);
+    assert.ok(fmMatch, `${rel} must start with YAML frontmatter`);
+    assert.match(fmMatch[1], /^disable-model-invocation:\s*true$/m, `${rel} must set disable-model-invocation: true`);
+    const descMatch = fmMatch[1].match(/^description:\s*"?(.+?)"?\s*$/m);
+    assert.ok(descMatch, `${rel} must declare description`);
+    const descBytes = Buffer.byteLength(descMatch[1], 'utf8');
+    assert.ok(descBytes <= 140, `${rel} description must be <= 140 UTF-8 bytes, got ${descBytes}`);
+  }
+
   const forbidden = [
     'the guard',
     'CLAUDE_PLUGIN_ROOT',

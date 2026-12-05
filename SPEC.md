@@ -128,6 +128,7 @@ At **both `full` and `paranoid`** levels (`EL-04` parity; off at `lite`/`off` or
 - Supports `[NECKBEARD-GATE]`, `[NECKBEARD-DONE]`, `[NECKBEARD-REVIEW]`, `[CREW-PUSHBACK]`, and `[CREW-SYNC]` wire envelopes and `.crew/sparks.yaml` (`crew spark`) with optional `.maestro/cue.yaml` read-fallback note.
 - **Verbatim Output Proof (`Pasted, Not Summarized`):** `[NECKBEARD-DONE]` and the `Done` gate require raw verbatim worktree command stdout and exit code; prose summaries alone fail.
 - **Worktree Autopilot & Bounded Cross-Family Review (`INV-LLM-06`, `INV-LLM-07`):** Unattended Autopilot runs strictly inside isolated worktrees with dedicated `CREW_PORT_BASE`, `CREW_DB_PATH`, and `CREW_TMP_DIR` allocations while respecting `[PROPELLERHEAD-SPEC]` `filesOutOfScope` fences. Recommend cross-model-family `neckbeard-reviewer` / `EdgeLord` review whenever `>= 2` model families exist and halt builder↔reviewer loops at max 3 rounds for escalation.
+- **Git Commits & Releases Policy:** Every git commit requires a clear subject line, a concise bulleted body (changes + verification; never bare 1-line commits), and one single-line `Crew:` trailer (`Crew: NeckBeard <https://thecrewis.here/neckbeard>`, `(<short-skill>)`, or `plan.gitTrailer`; skipped only if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false`). Every tag / GitHub Release requires explicit written Markdown `--notes` / `--notes-file` (`## What's Changed`, highlights, commits, verification, and `**Full Changelog**` compare link); never rely on bare `gh release create --generate-notes`.
 
 ---
 

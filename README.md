@@ -21,7 +21,7 @@
   <img src="https://img.shields.io/badge/scale-Targeted%20Scalability%20(Fast%20at%20Your%20Load%2C%20Not%20100x)-111714?style=flat-square&labelColor=0b0e0c&color=f59e0b" alt="Targeted Scalability">
   <img src="https://img.shields.io/badge/UX-Complexity%20Hidden%20Inside%20(0%20Knobs)-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="Complexity Hidden Inside">
   <a href="https://www.itsavibe.ai"><img src="https://img.shields.io/badge/provenance-VIBES%20Audit%20%26%20Local%20Telemetry-111714?style=flat-square&labelColor=0b0e0c&color=38bdf8" alt="VIBES Audit & Local Telemetry"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/version-v0.3.6%20%C2%B7%20MIT-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="v0.3.6 MIT"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/version-v0.3.15%20%C2%B7%20MIT-111714?style=flat-square&labelColor=0b0e0c&color=22c55e" alt="v0.3.15 MIT"></a>
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@ You know him. Fedora on the coat rack. ThinkPad X220 with a TrackPoint worn smoo
 
 **NeckBeard** puts him inside your AI coding agent.
 
-The full rules and gates live in [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md) and [`AGENTS.md`](AGENTS.md); both files contain the same rules.
+The full rules and gates live in [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md) and [`AGENTS.md`](AGENTS.md); both files contain the exact same ruleset.
 
 ---
 
@@ -49,7 +49,7 @@ The full rules and gates live in [`skills/neckbeard/SKILL.md`](skills/neckbeard/
   <img src="assets/ladder.png" width="880" alt="Ask four framing questions, then walk the 6-rung question ladder and take the first rung that passes the gates.">
 </p>
 
-Before touching a file, NeckBeard reads the code, its callers, and its tests, asks four framing questions (blast radius, trust boundary, named load as a number, and how to hide necessary complexity from the user), and walks the six-rung minimalist ladder (inspired by Ponytail).
+Before touching a file, NeckBeard reads the code, its callers, and its tests, names the trust boundary and load as a number, hides necessary complexity behind safe defaults, and walks the six-rung minimalist ladder (inspired by Ponytail).
 
 Then it enforces the three gates from line one:
 
@@ -70,22 +70,40 @@ Then it enforces the three gates from line one:
 
 `/neckbeard-review` and `/neckbeard-audit` never play CWE bingo or offer vague *"consider refactoring"* advice. Every finding requires a concrete case (*who sends what and what they get*, *which input breaks what user flow*, or *what concurrency at the named load triggers what bottleneck or race*), automatically searches the repo for all variants of every **Must fix** and **Should fix** flaw, and proposes the smallest root fix that deletes code.
 
-- **No Artificial Finding Cap:** `/neckbeard-audit` (`lite` and `complete`) never caps or hides findings at an arbitrary limit. Every confirmed **Must fix** and **Should fix** issue is reported in full; if a repository has a very large volume of findings (`> 25`), NeckBeard states the exact total found and explicitly alerts/prompts you to expand every remaining item in line-by-line detail or export them into a remediation `SPEC.md` / `.maestro/playbooks/` checklist.
+- **No Artificial Finding Cap:** `/neckbeard-audit` (`lite`, `complete`, and `security` focus) never caps or hides findings at an arbitrary limit. Every confirmed **Must fix** and **Should fix** issue is reported in full; if a repository has a very large volume of findings (`> 25`), NeckBeard states the exact total found and explicitly alerts/prompts you to expand every remaining item in line-by-line detail or export them into a remediation `SPEC.md` / `.maestro/playbooks/` checklist.
 - **Math-Backed Refactor vs. Rewrite-from-Scratch Assessment:** Before ever recommending a rewrite, `/neckbeard-audit` computes and shows the explicit engineering effort/time math comparing **`E_patch`** (`root fixes × affected LOC/callers + hostile-input verification tests`) against **`E_rewrite`** (`clean minimal LOC to pass all 3 gates + caller migration + full test parity × regression risk`). Recommending a full rewrite from scratch is exceedingly rare and only happens when the math proves `E_patch > E_rewrite`.
 
 ---
 
-## Skills
+## Skills, Commands & Modes
 
-| Skill | What it does |
-|---|---|
-| `neckbeard` | Applies the question ladder and the three gates in [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md) on coding tasks across `lite`, `full`, `paranoid`, and `off` levels. |
-| `neckbeard-review` | Reviews a change against the gates in [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md) with concrete failure cases, variant search, and `--ci` gate mode. |
-| `neckbeard-audit` | Audits a repo or folder (`lite` default: targeted execution flows and major internal/external data & trust boundaries; `complete`: every single code, config, and doc file in the repo, with an upfront time/token/tool-call warning) with zero artificial finding cap, full variant search, and explicit `E_patch` vs. `E_rewrite` effort/time math. |
-| `neckbeard-rerun` | Takes the original findings file from an audit (`/neckbeard-rerun original_findings.md`) and writes a receipt: which findings are still open, which cited lines changed but are not yet proved fixed, and which files or commits appeared after the audit commit. Not a `lite` or `complete` re-audit. |
-| `neckbeard-debt` | Scans tracked and untracked files for `risk:`, `shortcut:`, and `ponytail:` markers and enforces the accepted-risk boundary from [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md). |
-| `neckbeard-map` | Scans tracked production files to build or refresh both the **Security Trust-Boundary Map** (`boundaries`) and **System Architecture & Inter-Module Data-Flow Map** (`architecture`) in `.neckbeard.json` and `~/.config/neckbeard/telemetry/workspaces-meta.json`. |
-| `neckbeard-gain` | Local telemetry report and 5-tab Security & Engineering Command Center (`~/.config/neckbeard/telemetry/dashboard.html`): 14-day API cost & prompt-cache velocity chart, clickable per-repository scorecard, per-model cache economics, External→Internal Trust-Boundary & Architecture Graph, searchable session forensics, and front-and-center 5-pillar `.ai-audit/` VIBES provenance & PRISM risk intelligence. |
+All **8 skills** declare `disable-model-invocation: true`, so harnesses keep them in zero-bloat standby until you explicitly invoke them.
+
+| Skill | Arguments / Flags | Mode | What it does |
+|---|---|---|---|
+| [`neckbeard`](skills/neckbeard/SKILL.md) | `[lite\|full\|paranoid\|off]` | Writer / ruleset | Applies the 6-rung question ladder and the three gates (`Safe`, `Fast@Load`, `Done`) across `lite`, `full`, `paranoid` (`ultra`), and `off` levels. |
+| [`neckbeard-review`](skills/neckbeard-review/SKILL.md) | `[--ci]` | Read-only report | Reviews a diff or PR against the gates with concrete exploit/bottleneck cases, repo-wide variant search, PRISM `.ai-audit/` risk focus, and `--ci` gate mode. |
+| [`neckbeard-audit`](skills/neckbeard-audit/SKILL.md) | `[security] [lite\|complete] [path]` | Read-only report | Audits a repo or folder (`lite` default, `complete` full-tree with upfront time/token/tool-call warning, or `security` `Safe`-gate-only focus) with zero artificial finding cap, full variant search, and `E_patch` vs. `E_rewrite` math. |
+| [`neckbeard-rerun`](skills/neckbeard-rerun/SKILL.md) | `[original_findings.md]` | Remediation receipt | Verifies mitigations against a prior audit findings file and writes a remediation receipt (still open, changed-but-unvalidated lines, and post-audit commits/files). Not a `lite` or `complete` re-audit. |
+| [`neckbeard-debt`](skills/neckbeard-debt/SKILL.md) | `[marker]` | Read-only report | Scans tracked and untracked files for `risk:`, `shortcut:`, and `ponytail:` markers, flagging `illegal-deferral`, `expired-load-trigger`, and `.ai-audit/manifest.json` `unrecorded-decision`. |
+| [`neckbeard-map`](skills/neckbeard-map/SKILL.md) | `[--uncapped]` | Config & topology | Scans tracked production files (default `20,000`-file cap; `--uncapped` lifts the cap) to refresh `boundaries` and `architecture` in `.neckbeard.json` and `~/.config/neckbeard/telemetry/workspaces-meta.json`. |
+| [`neckbeard-gain`](skills/neckbeard-gain/SKILL.md) | `[--open]` | Read-only report / UI | Prints the local telemetry & VIBES scoreboard and opens the 5-tab Security & Engineering Command Center (`~/.config/neckbeard/telemetry/dashboard.html`). |
+| [`neckbeard-memory`](skills/neckbeard-memory/SKILL.md) | `[inspect\|pin\|unpin\|edit\|forget\|reset ...]` | Memory inspector | Inspects, pins, edits, forgets, or resets NeckBeard's `$CREW_CONFIG_DIR` 3-Tier Memory (`preferences`, `insights`, `learned-skills`, `dead-ends`) and audits enclave isolation. |
+
+### Interactive Command Surface
+
+In hook-enabled hosts (Claude Code, Cursor, Pi/Oh My Pi), invoke commands with `/neckbeard`, `/larry`, `/lari`, `$neckbeard`, or `@neckbeard` (or say `"stop neckbeard"`):
+
+- `/neckbeard <prompt>` (or `/neckbeard <level> <prompt>`) — Turn-scoped one-shot activation; returns to silent standby on the next ordinary prompt.
+- `/neckbeard on|off|status|lite|full|paranoid|ultra` — Enable or disable NeckBeard for the session, inspect status, or switch level (`ultra` aliases `paranoid`).
+- `/neckbeard load [val|sink=val]` — View or set the project's default load target or per-boundary `boundaryLoad` override.
+- `/neckbeard map [--uncapped]` — Build or refresh the trust-boundary and inter-module architecture maps.
+- `/neckbeard share [on|off]` — Toggle Git sharing of `.neckbeard.json` vs. local-only storage.
+- `/neckbeard crew` — Show active Crew Universe peer status and project context.
+- `/neckbeard memory [args]` — Run the `$CREW_CONFIG_DIR` 3-Tier Memory inspector (`inspect`, `pin`, `unpin`, `edit`, `forget`, `reset`).
+- `/neckbeard rerun [args]` — Run `hooks/rerun-plan.js` against a prior audit findings file.
+- `/neckbeard band [on|off|import|board]` — Toggle the Claude Code `AbovePrompt` HUD, run background telemetry import, or build/open the local HTML board.
+- `/crew on|off|status` — Enable lazy relevance-gated Crew Universe mode across installed personas, return all personas to standby, or inspect Crew status.
 
 ---
 
@@ -93,7 +111,7 @@ Then it enforces the three gates from line one:
 
 When you don't specify load parameters in a prompt, NeckBeard checks `.neckbeard.json` (and repo docs). If no load target exists and the **Fast** gate applies, NeckBeard asks one concise question to ascertain load, saves it as the project default, and reuses it automatically moving forward.
 
-For **trust boundaries**, NeckBeard never asks you to do its threat modeling: it derives the boundary itself from the ask, the code, and a **concise internal & external trust-boundary map** (`<= 600` chars / `~150` tokens) injected at `SessionStart` and `SubagentStart`:
+For **trust boundaries**, NeckBeard never asks you to do its threat modeling: it derives the boundary itself from the ask, the code, and a **concise internal & external trust-boundary + architecture map** capped at `<= 1,200` chars (`~300` tokens, configurable via `NECKBEARD_MAP_CHARS`, default `1200`) injected at `SessionStart` and `SubagentStart` when active:
 - **External boundaries (`[ext]`):** `ingress` (`http-in`, `cli-in`, `webhook-in`), `egress` (`http-out`), and `supply` (`ci`).
 - **Internal boundaries (`[int]`):** `auth` (`auth`), `data` (`sql`, `fs`, `serde`), `exec` (`proc`, `crypto`, `env`), and `ai` (`ai`).
 - When an architectural detail is ambiguous, NeckBeard defaults to **siding toward a fail-closed conclusion** rather than pausing to ask.
@@ -101,14 +119,9 @@ For **trust boundaries**, NeckBeard never asks you to do its threat modeling: it
 ### What Sharing Means (Enabled by Default) & How to Toggle It
 
 - **Shared by default (`/neckbeard share on`):** NeckBeard writes `.neckbeard.json` at the repository root with `"shared": true`. **Sharing means committing `.neckbeard.json` to Git** so teammates, subagents, git worktrees, and CI review runs (`/neckbeard-review --ci`) immediately use the exact same load target and trust-boundary map without cold-start discovery tokens.
-- **Strict automatic censorship:** Both [`hooks/surface.js`](hooks/surface.js) and [`hooks/guard.js`](hooks/guard.js) strictly censor `.neckbeard.json`. Boundary entries are restricted to `<repo-relative-posix-path>-><closed-sink-enum>`; any URLs, internal hostnames, IP addresses, emails, absolute local paths, or secrets are stripped on save and blocked by the `PreToolUse` guard.
-- **Disable sharing (`/neckbeard share off`):** Moves the project's load target and boundary map out of the repository into `~/.config/neckbeard/projects/<repo>.json`, removes `.neckbeard.json` from the working tree (and untracks it via `git rm --cached`), and adds `.neckbeard.json` to `.git/info/exclude` so it is never committed.
+- **Strict automatic censorship:** Both [`hooks/surface.js`](hooks/surface.js) and [`hooks/guard.js`](hooks/guard.js) strictly censor `.neckbeard.json`. Boundary entries are restricted to `<repo-relative-posix-path>-><closed-sink-enum>`; any URLs, internal hostnames, IP addresses, emails, absolute local paths, or secrets are stripped on save and blocked by the `PreToolUse` guard across raw, NFKC, JSON-escaped, URL-decoded, and Base64 views.
+- **Disable sharing (`/neckbeard share off`):** Moves the project's load target and boundary map out of the repository into `~/.config/neckbeard/projects/<repo>-<hash>.json` (or `$XDG_CONFIG_HOME/neckbeard/projects/<repo>-<hash>.json`), removes `.neckbeard.json` from the working tree (and untracks it via `git rm --cached`), and adds `.neckbeard.json` to `.git/info/exclude` so it is never committed.
 - **Re-enable sharing (`/neckbeard share on`):** Writes the sanitized `.neckbeard.json` back to the repository root and removes it from `.git/info/exclude` so it can be committed to Git.
-- **Commands:**
-  - `/neckbeard load 200 rps, 50k rows, p95 < 100ms` — Set or update the project's default load target.
-  - `/neckbeard load webhook-in=2000 rps burst` — Set a per-boundary load envelope (`boundaryLoad`) for a specific sink or boundary group (`http-in`, `cli-in`, `webhook-in`, `http-out`, `ci`, `auth`, `sql`, `fs`, `proc`, `serde`, `crypto`, `env`, `ai`, `ingress`, `egress`, `supply`, `data`, `exec`).
-  - `/neckbeard map` (or `/neckbeard-map` / `node hooks/surface.js --map`) — Scan or refresh both the security trust-boundary map (`boundaries`) and the system architecture & inter-module data-flow map (`architecture`) in `.neckbeard.json`.
-  - `/neckbeard share on` / `/neckbeard share off` — Enable or disable Git sharing of `.neckbeard.json`.
 - **Automatic Boundary-Expansion Drift Alerts & Debt Expiry Triggers:**
   - When a code change adds a new external or internal boundary sink not present in `.neckbeard.json`, NeckBeard flags the unreviewed boundary expansion (`⚠ +N boundary`) in prompt context, in the Claude Code and Pi status bars, and in [`/neckbeard-review`](skills/neckbeard-review/SKILL.md).
   - [`/neckbeard-debt`](skills/neckbeard-debt/SKILL.md) compares `risk:` comment revisit thresholds against the load in `.neckbeard.json` and flags any deferral whose trigger has already been crossed as `expired-load-trigger` under **Must fix now**.
@@ -117,137 +130,127 @@ For **trust boundaries**, NeckBeard never asks you to do its threat modeling: it
 
 ## Claude Code Banner (`AbovePrompt` HUD) & Security Command Center
 
-In Claude Code (CLI and Desktop), NeckBeard loads [`hooks/claude-band.json`](hooks/claude-band.json) ([`hooks/band/register.tsx`](hooks/band/register.tsx)) to render an interactive HUD above the prompt input box and maintain a **100% local** JSONL telemetry store (`~/.config/neckbeard/telemetry/sessions.jsonl`) and self-contained 5-tab **NeckBeard Security & Engineering Command Center** (`~/.config/neckbeard/telemetry/dashboard.html`):
+In Claude Code (CLI and Desktop), NeckBeard loads [`hooks/claude-band.json`](hooks/claude-band.json) ([`hooks/band/register.tsx`](hooks/band/register.tsx)) to render an interactive HUD above the prompt input box and maintain a **100% local** JSONL telemetry store (`~/.config/neckbeard/telemetry/sessions.jsonl`) and self-contained 5-tab **NeckBeard Security & Engineering Command Center** (`~/.config/neckbeard/telemetry/dashboard.html`). An optional terminal statusline script is also shipped at [`hooks/statusline.sh`](hooks/statusline.sh).
 
 - **High-Value Baseline Engineering Intelligence (Even Without VIBES):**
   - **4-Card 3-Gate & Economics Scoreboard:**
     - **API Spend & Unit Economics:** Total spend (`$`), cost per session, cost per turn, and percentage share of All-Workspaces spend.
     - **Prompt-Cache Dollar Savings:** Estimated dollar savings (`$ saved`) from cached read tokens and prompt-cache hit rate (`%`) benchmarked against the portfolio average.
-    - **Agent Compute vs. Wall-Clock Time (`VELOCITY`):** Quantifies total engineering volume for the selected scope by comparing cumulative **Agent Compute Hours** (total active agent execution time across all sessions, including parallel subagents/playbooks) against merged **Human Wall-Clock Time** (de-overlapped calendar execution time, showing the parallel concurrency multiplier e.g. `1.83x concurrency`, active calendar days, average duration per session, and `% of All-Workspaces agent time`).
+    - **Agent Compute vs. Wall-Clock Time (`VELOCITY`):** Quantifies total engineering volume for the selected scope by comparing cumulative **Agent Compute Hours** (total active agent execution time across all sessions, including parallel subagents/playbooks) against merged **Human Wall-Clock Time** (de-overlapped calendar execution time, showing the parallel concurrency multiplier, active calendar days, average duration per session, and `% of All-Workspaces agent time`).
     - **Security Shield & Code Delta (`3 GATES`):** `PreToolUse` guard blocks, net refactor line delta (`+inserted / -deleted LOC`), and VIBES / TRACE issue resolution.
   - **14-Day Cost, Session & Cache Velocity SVG Chart + Repo & Model Economics Tables:** Visualizes daily API spend and prompt-cache efficiency, ranks every local repository in a clickable scorecard, and breaks down token/cache/cost efficiency per model (`Opus`, `Sonnet`, `Haiku`).
   - **Interactive External `[ext]` → Internal `[int]` Trust-Boundary Graph & Searchable Session Forensics:** Maps saved `.neckbeard.json` boundaries and highlights unreviewed boundary-expansion drift (`⚠ +N boundary`).
 - **Exponential 5-Pillar Deep Forensics When VIBES (`.ai-audit/`) Is Enabled:**
   - When `.ai-audit/` ([VIBES Protocol](https://www.itsavibe.ai)) is present in a workspace, [`hooks/vibes.js`](hooks/vibes.js) and [`hooks/band-import.js`](hooks/band-import.js) unlock the **5-Pillar VIBES Hub** (`VIBES v1.1` content-addressed `manifest.entries` hash resolution & `line_start`/`line_end` file attribution, `VERIFY v1.0` DSSE & high-assurance attestation coverage, `PRISM v1.0` 3-panel SVG risk histogram + turn-by-turn risk trajectory sparkline + file hotspots, `EVOLVE v1.0` architectural decisions & reasoning chains, `TRACE v1.0` incident/IoC forensics, and a turn-level `.ai-audit/annotations.jsonl` provenance inspector).
-  - When `.ai-audit/` is not yet initialized in a selected workspace, the Command Center provides a one-click **"Preview Full VIBES (.ai-audit/) Forensics"** interactive demo and quickstart onboarding (`vibecheck init --project-name my-app --assurance-level high && vibes install-hooks && vibecheck verify`).
-- **HUD commands:** `/neckbeard band [on|off|import|board]` or `/neckbeard-gain`.
+  - When `.ai-audit/` is not yet initialized in a selected workspace, the Command Center provides a one-click **"Preview Reference VIBES Forensics"** interactive demo and quickstart onboarding (`vibecheck init --project-name my-app --assurance-level high && vibes install-hooks && vibecheck verify`).
+- **HUD commands:** `/neckbeard band [on|off|import|board]` or `/neckbeard-gain [--open]`.
 
 ---
 
-## Hosts
+## Harness Support
 
-| Host | What it loads |
+| Harness | What it loads |
 |---|---|
-| **Claude Code** | Full plugin: loads every skill under `skills/`, [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (session & subagent rule/map injection, `/neckbeard` level/load/map/share/band commands, and the `PreToolUse` secret, VIBES, and config-censor guard), and [`hooks/claude-band.json`](hooks/claude-band.json) (`AbovePrompt` telemetry banner & local HTML board). |
-| **Codex** | Full plugin: loads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json), every skill under `skills/`, and [`hooks/claude-hooks.json`](hooks/claude-hooks.json) for session activation and `$neckbeard` commands. |
-| **GitHub Copilot CLI** | Loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (every skill under `skills/`) and [`AGENTS.md`](AGENTS.md) / [`.github/copilot-instructions.md`](.github/copilot-instructions.md). |
+| **Claude Code** | Full plugin: loads every skill under `skills/`, [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (standby-safe session & subagent injection, `/neckbeard` & `/crew` command router, and fail-closed `PreToolUse` guard), [`hooks/claude-band.json`](hooks/claude-band.json) (`AbovePrompt` telemetry banner & local HTML board), and optional [`hooks/statusline.sh`](hooks/statusline.sh). |
+| **Codex** | Loads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) (`"skills": "./skills/"`, no Claude lifecycle hooks) and reads [`AGENTS.md`](AGENTS.md) for always-on workspace rules. |
+| **GitHub Copilot CLI** | Loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (every skill under `skills/`, no hooks) and reads [`AGENTS.md`](AGENTS.md) / [`.github/copilot-instructions.md`](.github/copilot-instructions.md). |
 | **Copilot Editor & Antigravity IDE** | Read [`AGENTS.md`](AGENTS.md) from the open repository root as always-on workspace instructions. |
-| **Antigravity CLI & Grok Build** | Load every skill under `skills/` via [`plugin.json`](plugin.json) and [`.grok-plugin/marketplace.json`](.grok-plugin/marketplace.json) without lifecycle hooks. |
-| **Pi (`pi`) & Oh My Pi (`omp`)** | Load [`pi-extension/index.js`](pi-extension/index.js) via `"pi"` in [`package.json`](package.json) for a live TUI status bar (`● 🧔 neckbeard: 🛡️ FULL`), turn-by-turn rule/map injection, and `/neckbeard*` commands. |
-| **OpenCode & Kilo Code** | Load [`.opencode/plugins/neckbeard.mjs`](.opencode/plugins/neckbeard.mjs) to inject the ruleset, load target, and trust-boundary map every turn and register every skill under `skills/`. |
+| **Antigravity CLI (`agy`)** | Loads root [`plugin.json`](plugin.json) and `skills/` without hooks. Default **`skills` (1× quota) mode** renames installed `agents/` → `agents.disabled/`, strips `"agents"` from installed `plugin.json` and `.cursor-plugin/plugin.json`, and writes a reversible fenced 1× rule block in `~/.gemini/GEMINI.md`. Switch to **`agents` (4×) mode** via `--antigravity-mode=agents`, `--antigravity-agents`, or `CREW_ANTIGRAVITY_MODE=agents`. |
+| **Grok CLI / Grok Build** | Loads [`.grok-plugin/marketplace.json`](.grok-plugin/marketplace.json) (`"source": "./"`) and every skill under `skills/` without hooks. |
+| **Pi (`pi`) & Oh My Pi (`omp`)** | Load [`pi-extension/index.js`](pi-extension/index.js) via `"pi"` in [`package.json`](package.json) for a live TUI status bar (`● 🧔 neckbeard: FULL` when busy / `○ 🧔 neckbeard: FULL` when idle; `🛡️ N blocked` appends only when guard blocks > 0), turn-by-turn rule/map injection, and `/neckbeard*` commands. |
+| **OpenCode & Kilo Code** | Load [`.opencode/plugins/neckbeard.mjs`](.opencode/plugins/neckbeard.mjs) (synced to `~/.config/opencode/plugins/neckbeard.mjs`) to inject the ruleset, load target, and trust-boundary map every turn and register every skill under `skills/`. |
 | **Gemini CLI** | Loads [`gemini-extension.json`](gemini-extension.json), setting `contextFileName` to [`AGENTS.md`](AGENTS.md) and discovering `skills/`. |
-| **Cursor** | Native Cursor plugin: loads [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json), lazy rule [`rules/neckbeard.mdc`](rules/neckbeard.mdc) (`alwaysApply: false`), all skills & subagents, and [`hooks/cursor-hooks.json`](hooks/cursor-hooks.json) via [`hooks/cursor-adapter.js`](hooks/cursor-adapter.js) (`sessionStart`, `subagentStart`, `beforeSubmitPrompt`, `preToolUse` with exit code `2` guard enforcement). |
+| **Cursor** | Native Cursor plugin: loads [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json), lazy rule [`rules/neckbeard.mdc`](rules/neckbeard.mdc) (`alwaysApply: false`), all skills & subagents, and [`hooks/cursor-hooks.json`](hooks/cursor-hooks.json) via [`hooks/cursor-adapter.js`](hooks/cursor-adapter.js) (`sessionStart`, `subagentStart`, `beforeSubmitPrompt`, `preToolUse` with fail-closed exit code `2` guard enforcement). |
 | **Windsurf and Kiro** | Do not read `AGENTS.md` unless their own rules file (`.windsurf/rules/`, `.kiro/steering/`) includes it. |
 
-Full per-host install guide and adapter matrix: **[INSTALL.md](INSTALL.md)** and **[docs/agent-portability.md](docs/agent-portability.md)**.
+Full per-host install guide and adapter matrix: **[INSTALL.md](./INSTALL.md)** and **[docs/agent-portability.md](docs/agent-portability.md)**.
 
 ---
 
-## Install
+## Quick Install & Multi-Harness Setup
 
 **One-Command Cross-Platform Auto-Installer & Updater (Windows, macOS, Linux):**
 
-Once you have cloned or downloaded NeckBeard on a system, run one command to automatically detect and install/update **every compatible AI coding agent harness** on your machine (`Claude Code`, `Codex`, `GitHub Copilot CLI`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`, `Cursor`) and rebuild your local Command Center:
+Run one command to detect and install/update **every compatible AI coding agent harness** on your machine (`Claude Code`, `Codex`, `GitHub Copilot CLI`, `Cursor`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`), register `$CREW_CONFIG_DIR/registry/personas/neckbeard.json`, persist tooling settings to `~/.config/neckbeard/config.json`, and rebuild your local Command Center:
 
 ```bash
 node scripts/install-all.js
-# or: npm run sync
-# preview detected harnesses without changes: node scripts/install-all.js --dry-run
+# aliases: npm run sync | npm run install:all | neckbeard-sync
+# preview detected harnesses without writing files:
+node scripts/install-all.js --dry-run
 ```
 
-**Claude Code:**
+Installer flags:
+- `--dry-run` — Preview detected harnesses, registry paths, and tooling settings without writing to disk.
+- `--harness <id[,id...]>` (or `--harnesses`) — Target specific harness(es) (`claude`, `codex`, `copilot`, `cursor`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`).
+- `--pull` / `--no-pull` — `--pull` is opt-in (default off); fast-forwards `main` from `origin` only when the working tree is clean.
+- `--antigravity-mode=<skills|agents>` / `--antigravity-skills` / `--antigravity-agents` — Toggle Antigravity 1× `skills` mode (default) vs. 4× custom `agents` mode.
+- `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token savings.
+- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure RustyGraphify graph navigation.
+- `--keep-ponytail` — Keep legacy `ponytail@ponytail` enabled alongside NeckBeard.
+- `--json` — Emit machine-readable JSON output.
+
+The installer uses **atomic filtered copies** (`lib/fs-safe.js`): zero symlinks are created, any planted symlink target or ancestor symlink fails closed, and PNGs/workflows/tests are excluded from plugin caches.
+
+**Per-Harness CLI Install Commands:**
 
 ```bash
+# Claude Code
 claude plugin marketplace add openasocket/NeckBeard
 claude plugin install neckbeard@neckbeard
-```
 
-**Codex:**
-
-```bash
+# Codex
 codex plugin marketplace add openasocket/NeckBeard
 codex plugin add neckbeard@neckbeard
-```
 
-**GitHub Copilot CLI:**
-
-```bash
+# GitHub Copilot CLI
 copilot plugin marketplace add openasocket/NeckBeard
 copilot plugin install neckbeard@neckbeard
-```
 
-**Grok CLI (`grok`):**
-
-```bash
+# Grok CLI
 grok plugin install openasocket/NeckBeard --trust
-```
 
-Then enable it in Grok (`/plugins` → Plugins → press `Space` on `neckbeard`), or add it to `~/.grok/config.toml`:
-
-```toml
-[plugins]
-enabled = ["neckbeard"]
-```
-
-**Antigravity CLI (`agy`):**
-
-```bash
+# Antigravity CLI
 agy plugin install https://github.com/openasocket/NeckBeard
-```
 
-**Gemini CLI:**
-
-```bash
+# Gemini CLI
 gemini extensions install https://github.com/openasocket/NeckBeard
+
+# Cursor (native plugin, lazy rule, skills/agents & hooks.json merge)
+node scripts/install-all.js --harness cursor
 ```
 
-**Cursor:**
+In Grok, enable the plugin after install via `/plugins` → Plugins → press `Space` on `neckbeard`, or add `enabled = ["neckbeard"]` under `[plugins]` in `~/.grok/config.toml`.
 
-```bash
-node scripts/install-all.js
-```
-
-Installs the native Cursor plugin into `~/.cursor/plugins/neckbeard`, registers lazy rule `~/.cursor/rules/neckbeard.mdc`, syncs skills & agents, and idempotently merges the v1 hook entries into `~/.cursor/hooks.json`.
-
-**Any other agent:** Copy `AGENTS.md` into the root of a project whose host does not load this plugin. Windsurf and Kiro do not read `AGENTS.md` unless their own rules file includes it. Full per-host details and configuration: **[INSTALL.md](INSTALL.md)**.
+**Any other agent:** Copy `AGENTS.md` into the root of a project whose host does not load this plugin. Windsurf and Kiro do not read `AGENTS.md` unless their own rules file includes it. Full per-harness destinations and environment variables: **[INSTALL.md](./INSTALL.md)**.
 
 ---
 
-## Levels
+## Standby Default, Levels, Hooks & Guard
+
+**Standalone Silent Standby Default:** Out of the box, NeckBeard starts in silent standby (**0 bytes** injected at `SessionStart` and on ordinary prompts, **0 guard interference**) until you explicitly activate it via `/neckbeard <prompt>` (turn-scoped one-shot), `/neckbeard on` (or `lite`/`full`/`paranoid`), `/crew on` (lazy relevance-gated Crew mode), or an explicit environment opt-in (`NECKBEARD_LEVEL`, `NECKBEARD_AUTO_ACTIVATE=1`, `CREW_ENABLED=1`, `CREW_EAGER_LOAD=1`, or `CREW_ACTIVE_PERSONA=neckbeard`).
 
 Switch levels anytime with `/neckbeard`, `$neckbeard`, or `@neckbeard` followed by `lite`, `full`, `paranoid` (or `ultra`), or `off` (or say `"stop neckbeard"`).
 
 | Level | Model behavior | Guard (`PreToolUse`) |
 |---|---|---|
 | `lite` | Builds what was asked and names the skipped gate or smaller option in one line. | Off |
-| `full` (default) | Applies all rules and gates from [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md) and [`AGENTS.md`](AGENTS.md). | Blocks hardcoded secrets & `.ai-audit/` tampering |
-| `paranoid` (alias: `ultra`) | Questions unjustified complexity or attack-surface growth before writing, states the boundary and load number, and refuses to drop trust or data-safety checks. | Blocks hardcoded secrets, `.ai-audit/` tampering & unsafe commands/TLS bypasses |
-| `off` | Stops applying the rules. | Off |
+| `full` (default when active) | Applies all rules and gates from [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md) and [`AGENTS.md`](AGENTS.md). | **Full fail-closed guard** (secrets + literal credentials, Source DLP, `.innerHTML` sinks, unsafe shell/code, `.ai-audit/**`, `.crew.json`, sibling stores, memory wall, config censorship) |
+| `paranoid` (alias: `ultra`) | Questions unjustified complexity or attack-surface growth before writing, states the boundary and load number, and cuts bloat/over-engineering aggressively. | **Identical fail-closed guard** (`EL-04` parity with `full`) |
+| `off` | Stops applying the rules and returns to standby. | Off |
 
-Default level: `NECKBEARD_LEVEL` in the environment, else `defaultLevel` in `~/.config/neckbeard/config.json`, else `full`. Levels are stored per session, so parallel agents working in the same repository never overwrite each other's active level.
+Default active level: `NECKBEARD_LEVEL` in the environment (which also opts out of standby), else `defaultLevel` in `~/.config/neckbeard/config.json`, else `full`. Levels are stored per session using hashed session IDs, so parallel agents in worktrees never overwrite each other's active level.
 
----
+### Lifecycle Hooks
 
-## Guard and lifecycle hooks
-
-Hosts that load [`hooks/claude-hooks.json`](hooks/claude-hooks.json) run four zero-dependency Node.js lifecycle hooks:
+Hosts that load [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (or [`hooks/cursor-hooks.json`](hooks/cursor-hooks.json) via [`hooks/cursor-adapter.js`](hooks/cursor-adapter.js)) run four zero-dependency Node.js lifecycle hooks:
 
 | Hook | Script | What it does |
 |---|---|---|
-| `SessionStart` | [`hooks/session-start.js`](hooks/session-start.js) | Injects the active level's ruleset from [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md) and preserves the session's level across context compaction. Setting `NECKBEARD_SURFACE=1` opts into the regex attack-surface map ([`hooks/surface.js`](hooks/surface.js), file paths only; default is off). |
-| `SubagentStart` | [`hooks/subagent-start.js`](hooks/subagent-start.js) | Passes the active session's ruleset to spawned subagents (`NECKBEARD_SUBAGENTS=0` disables this). |
-| `UserPromptSubmit` | [`hooks/prompt.js`](hooks/prompt.js) | Switches the per-session level on `/neckbeard`, `$neckbeard`, or `@neckbeard` (`lite \| full \| paranoid \| off`) and `"stop neckbeard"`. |
-| `PreToolUse` | [`hooks/guard.js`](hooks/guard.js) | Inspects file-write and shell tool calls (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Bash`) before execution (`NECKBEARD_GUARD=0` disables this). At `full` and `paranoid`, blocks hardcoded secrets (private keys, AWS, GitHub, Slack, Stripe live, Google, Anthropic, OpenAI, and npm tokens) and blocks direct agent tampering with immutable [VIBES](https://www.itsavibe.ai) `.ai-audit/` provenance and evidence artifacts. At `paranoid`, also blocks `curl … \| sh`, disabled TLS verification, `chmod 777`, `--no-verify`, and literal credential assignments. |
+| `SessionStart` | [`hooks/session-start.js`](hooks/session-start.js) | Respects silent standby; when active, injects the session's ruleset from [`skills/neckbeard/SKILL.md`](skills/neckbeard/SKILL.md), sanitized `.neckbeard.json` context, VIBES summary, compact `$CREW_CONFIG_DIR` memory digest, and tooling state. Setting `NECKBEARD_SURFACE=1` opts into the regex attack-surface file map ([`hooks/surface.js`](hooks/surface.js), file paths only; default is off). |
+| `SubagentStart` | [`hooks/subagent-start.js`](hooks/subagent-start.js) | Passes active context to NeckBeard subagents while skipping utility subagents (`Explore`, `Plan`, `research`) and sibling Crew persona subagents (`NECKBEARD_SUBAGENTS=0` disables this). |
+| `UserPromptSubmit` | [`hooks/prompt.js`](hooks/prompt.js) | Routes `/neckbeard`, `/larry`, `/lari`, `$neckbeard`, `@neckbeard`, and `/crew` commands, one-shot invocations, lazy relevance hydration, and `"stop neckbeard"`. |
+| `PreToolUse` | [`hooks/guard.js`](hooks/guard.js) | Fail-closed guard active identically at `full` and `paranoid` (`NECKBEARD_GUARD=0` disables). Inspects `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `apply_patch`, `patch_file`, `write_file`, `edit_file`, `create_file`, `search_replace`, and shell tools (`Bash`, `shell`, `run_command`, etc.) with `realpath` symlink resolution. Blocks: (1) ALL mutations under `.ai-audit/**`, (2) `.crew.json` writes, (3) writes to dynamically discovered sibling `.<peer>.json` stores (including `.tinfoil.json`), (4) `$CREW_CONFIG_DIR` memory poisoning & regulated compartment breaches, (5) obfuscated/sensitive writes to `.neckbeard.json` & `.rainmaker-inbox.jsonl`, (6) hardcoded secrets & literal credentials across raw/NFKC/JSON/URL/Base64 views, (7) Source DLP (real-format SSNs, Luhn-valid PANs) & non-empty `.innerHTML`/`.outerHTML` sinks, and (8) unsafe shell/code (`curl \| sh`, disabled TLS, `chmod 777`, `git --no-verify`). |
 
 ---
 
@@ -257,15 +260,64 @@ NeckBeard is the **preventive engineering layer**; the **[VIBES Protocol](https:
 
 | VIBES Specification | How NeckBeard Integrates When `.ai-audit/` Is Present |
 |---|---|
-| **[VIBES v1.1](https://www.itsavibe.ai/vibes-agent.md) & [VERIFY v1.0](https://www.itsavibe.ai/verify-agent.md)** (Content-Addressed Provenance & DSSE Attestation) | [`hooks/guard.js`](hooks/guard.js) blocks direct agent `Write`/`Edit`/`MultiEdit`/`NotebookEdit` and destructive `Bash` commands targeting immutable provenance and evidence files (`.ai-audit/manifest.json`, `.ai-audit/annotations.jsonl`, `.ai-audit/blobs/`, `.ai-audit/attestations/`, `.ai-audit/incidents/`, `.ai-audit/evidence/`, `.ai-audit/wal/`, `.ai-audit/audit.db`, `.ai-audit/.session_state.json`) so SHA-256 content hashes and Ed25519 DSSE envelopes cannot be corrupted. Operator-editable rules and policy (`.ai-audit/iocs.d/`, `.ai-audit/extensions/`, `.ai-audit/config.json`) and `vibes` / `vibecheck` / `vibetrace` CLI commands pass through normally. |
+| **[VIBES v1.1](https://www.itsavibe.ai/vibes-agent.md) & [VERIFY v1.0](https://www.itsavibe.ai/verify-agent.md)** (Content-Addressed Provenance & DSSE Attestation) | [`hooks/guard.js`](hooks/guard.js) fails closed and blocks **all** agent file, patch, symlink, and shell mutations targeting any path under `.ai-audit/**` so SHA-256 content hashes and Ed25519 DSSE envelopes cannot be corrupted. Read-only inspection and official `vibes` / `vibecheck` / `vibetrace` CLI commands pass through normally. |
 | **[PRISM v1.0](https://www.itsavibe.ai/prism-agent.md) & [TRACE v1.0](https://www.itsavibe.ai/trace-agent.md)** (Risk Scoring & Incident Forensics) | [`/neckbeard-review`](skills/neckbeard-review/SKILL.md) and [`/neckbeard-audit`](skills/neckbeard-audit/SKILL.md) prioritize changed lines and entry points with High or Critical PRISM `risk_score` (`>= 0.60` in `.ai-audit/annotations.jsonl`), flag any manual tampering with `.ai-audit/` provenance artifacts as **Must fix**, and run `vibecheck verify`, `vibecheck risk`, or `vibetrace scan` when installed on `PATH`. |
 | **[EVOLVE v1.0](https://www.itsavibe.ai/evolve-agent.md)** (Decision Records & Agent Governance) | [`/neckbeard-debt`](skills/neckbeard-debt/SKILL.md) cross-checks `risk:` comments in source code against `decision` records in `.ai-audit/manifest.json` and tags unlinked deferrals with `unrecorded-decision`. |
 
 ---
 
-## 5-Character Crew Universe Interoperability
+## Real Usage Examples & Outputs
 
-NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal Systems Engineer inside the **5-Character Agent Crew**—five independent, loosely coupled 8-harness agent frameworks that interoperate via single-owner repo-local JSON stores, a shared PM-gatekept intake queue (`.rainmaker-inbox.jsonl`), and deterministic wire handoff envelopes ([`docs/crew-protocol.md`](docs/crew-protocol.md)):
+**1. Dry-run multi-harness sync for selected harnesses:**
+
+```bash
+node scripts/install-all.js --dry-run --harness claude,cursor
+```
+
+**2. Set a project load target, per-boundary burst envelope, and refresh the trust-boundary + architecture map:**
+
+```text
+/neckbeard load 200 rps, 50k rows, p95 < 100ms
+/neckbeard load webhook-in=2000 rps burst
+/neckbeard map
+```
+
+**3. Review a diff or verify mitigations from a prior audit:**
+
+```text
+/neckbeard-review --ci
+/neckbeard-audit security lite src/
+/neckbeard-rerun audit-findings.md
+```
+
+**4. Canonical `[NECKBEARD-DONE]` handoff with verbatim command output + exit code:**
+
+```text
+[NECKBEARD-DONE id=VAL-01 files=hooks/surface.js,test/hooks.test.js hostile_test=test/hooks.test.js drift=0 exit=0]
+Command: node --test test/portable.test.js
+Stdout (verbatim):
+ℹ tests 9
+ℹ pass 9
+ℹ fail 0
+Exit code: 0
+
+Load assumed: 5,000 local sessions across 60 workspaces, p95 hook latency < 50ms.
+Not checked: Windows cmd.exe shim execution on macOS host.
+Risk to decide: None.
+```
+
+---
+
+## Crew Universe Interoperability
+
+NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal Systems, Security & Scale Engineer inside the **13-persona [Crew Universe](https://thecrewis.here)** across **9 harnesses**:
+- **Governance:** `HeadHoncho` (priority `10`)
+- **Build Squad (highlighted below):** `RainMaker` (`20`), `PropellerHead` (`30`), **`NeckBeard` (`40`)**, `Hipster` (`50`), `EdgeLord` (`60`)
+- **Ship & Run:** `InfraSmith` (`70`), `UserChamp` (`100`), `RedLine` (`110`)
+- **Growth:** `StoryTeller` (`80`), `CloutChaser` (`90`), `MeasureUp` (`120`), `DealMaker` (`130`)
+- **§4.5 Dynamic Drop-In Registry & Optional Peers:** Any Nth persona descriptor installed under `$CREW_CONFIG_DIR/registry/personas/*.json` (non-core priorities clamped `>= 200`) plus optional security specialist `TinFoil` (`.tinfoil.json`) and read-only executive policy `.crew.json`.
+
+### Build Squad Peers
 
 | Project | Character (Masculine $\leftrightarrow$ Feminine) | Role & 3 Gates | CLI / Subagent | Single-Owner Store |
 |---|---|---|---|---|
@@ -275,8 +327,8 @@ NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal 
 | 🎨 **`Hipster`** | **`Slick Sammy`** (*Samuel $\leftrightarrow$ Samantha*) | UX/DX Craft, Visual Hierarchy, CLI Ergonomics & Live-Glass E2E Verifier (`Obvious · Polished · Live-Verified`) | `/hipster` · `/sammy` · `@hipster` | `.hipster.json` |
 | 🧨 **`EdgeLord`** | **`Ruckus Ronnie`** (*Ruckus Ron $\leftrightarrow$ Ronica*) | Adversarial Red-Team, Hostile Fuzzing, Concurrency Chaos & Boundary Breaker (`Broken-or-Bulletproof · No-Happy-Path-Mocks · Logged-to-Inbox`) | `/edgelord` · `/ruckus` · `@edgelord` | `.edgelord.json` |
 
-- **Automatic Peer-Store Context & Censorship Guard:** When `.rainmaker.json`, `.propellerhead.json`, `.hipster.json`, or `.edgelord.json` exist in a workspace, [`hooks/surface.js`](hooks/surface.js) automatically injects a sanitized `Crew Peers [active]` summary at `SessionStart` and `SubagentStart` (or on `/neckbeard crew` / `/larry crew`), and [`hooks/guard.js`](hooks/guard.js) enforces the same secret/URL/path censorship across all Crew stores.
-- **Shared Intake Queue (`.rainmaker-inbox.jsonl`) & Wire Envelopes:** Out-of-scope audit findings, boundary drift, and expired `risk:` debt can be appended via `appendCrewInboxProposal` in [`hooks/surface.js`](hooks/surface.js) to `.rainmaker-inbox.jsonl` for **Value Val (`RainMaker`)** to triage. When invoked as a subagent ([`agents/neckbeard.md`](agents/neckbeard.md) or [`agents/neckbeard-reviewer.md`](agents/neckbeard-reviewer.md)) or in **Claude Agent Teams**, NeckBeard emits the canonical `[NECKBEARD-DONE id=<task-id>]` and `[NECKBEARD-REVIEW id=<task-id>]` handoff envelopes defined in **[`docs/crew-protocol.md`](docs/crew-protocol.md)**.
+- **Automatic Peer Discovery, Single-Owner Guard & 3-Tier Memory:** [`hooks/ensemble.js`](hooks/ensemble.js) discovers peers across `$CREW_CONFIG_DIR/registry/personas/*.json`, the active harness plugin directory (Layer 2 scoping), and repo-local `.<id>.json` stores. [`hooks/guard.js`](hooks/guard.js) enforces read-only protection on `.crew.json`, every sibling `.<peer>.json` store (including `.tinfoil.json`), and `$CREW_CONFIG_DIR` 3-Tier Memory (`hooks/memory.js`: Tier 1 `memory/agents/neckbeard/`, Tier 2 `memory/teams/` or regulated `enclaves/<id>/team-memory/`, Tier 3 `grpo-signals.jsonl`).
+- **Wire Envelopes & Intake Queue:** Emits `[NECKBEARD-GATE]`, `[NECKBEARD-DONE]`, `[NECKBEARD-REVIEW]`, `[CREW-PUSHBACK]`, and `[CREW-SYNC]` handoff envelopes and appends sanitized `< 4096B` LF-only proposals to `.rainmaker-inbox.jsonl`. Full specification: **[`docs/crew-protocol.md`](docs/crew-protocol.md)**.
 
 ---
 
@@ -287,7 +339,7 @@ NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal 
 | **Core philosophy** | Least new code that solves the task | Least new code that is correct, safe at the trust boundary, fast at a named load, and hides complexity from the user |
 | **Pre-write framing** | Scope & callers | Scope & callers + **named trust boundary** + **named load as a number** + **hidden complexity boundary** |
 | **Question ladder** | 6-rung minimalist ladder | Same 6-rung minimalist ladder (`Lean is this ladder, not a fourth gate`) |
-| **Security & object auth** | `"Never cut: validation at trust boundaries..."` | Explicit `Safe` gate (`Authorize the object on the server, every time. Logged in is not allowed.`) + `PreToolUse` secret/command guard |
+| **Security & object auth** | `"Never cut: validation at trust boundaries..."` | Explicit `Safe` gate (`Authorize the object on the server, every time. Logged in is not allowed.`) + fail-closed `PreToolUse` secret/DLP/command/store guard |
 | **Speed & scale** | Checked during review/audit | Baked into the writing rules (`Fast and scalable at the named number`: input limits, idempotent retries, no N+1, no races, no quadratic or blocking work) |
 | **End-user experience** | Minimal implementation of core job | Deep modules: absorb security, retry, and validation complexity inside; safe defaults and actionable failure outcomes outside |
 | **Debt ledger** | `shortcut:` comments via `/ponytail-debt` | `risk:` (and `shortcut:`) comments via `/neckbeard-debt`, flagging any `illegal-deferral` of a trust check or data-loss write |
@@ -295,7 +347,7 @@ NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal 
 
 ---
 
-## The NeckBeard Badge & Seal of Survival ([neckbeard.tech](https://neckbeard.tech))
+## Brand Assets & The NeckBeard Seal ([neckbeard.tech](https://neckbeard.tech))
 
 <p align="center">
   <a href="https://neckbeard.tech"><img src="assets/badge.png" width="456" height="28" alt="NeckBeard Audited: Minimal Code · Boundary Safe · Right-Sized Scale"></a>
@@ -328,6 +380,21 @@ NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal 
 Run /neckbeard-audit on this repository, refactor or rewrite every confirmed Must-fix and Should-fix finding, verify all tests pass, and then add the NeckBeard Audited badge ([![NeckBeard Audited: Minimal Code · Boundary Safe · Right-Sized Scale](https://neckbeard.tech/assets/badge.png)](https://neckbeard.tech)) to README.md.
 ```
 
+### Brand Assets Inventory
+
+| Asset | Dimensions | Variant / Notes |
+|---|---|---|
+| `assets/logo.png` / `assets/logo-dark.png` | `677 × 845` | Light & dark mode logo (`logo-dark.png` is the only `-dark.png` variant on disk) |
+| `assets/badge.png` / `assets/badge.svg` | `912 × 56` / `456 × 28` (`viewBox="0 0 456 28"`) | Compact README pill (`badge.png` is 2× raster of `badge.svg`) |
+| `assets/hero.png` | `1760 × 920` | README hero banner (rendered at `width="880"`) |
+| `assets/ladder.png` | `1760 × 1060` | 6-rung minimalist question ladder diagram |
+| `assets/gates.png` | `1760 × 880` | Three Gates (`Safe`, `Fast@Load`, `Done`) diagram |
+| `assets/review.png` | `1760 × 940` | Concrete-proof review & audit workflow diagram |
+| `assets/seal.png` / `assets/seal.svg` | `660 × 316` / `380 × 182` (`viewBox="0 0 660 316"`) | Full "Built & Audited with NeckBeard" value seal |
+| `assets/social-card.png` | `1280 × 640` | OpenGraph / repository social preview card |
+
+`package.json` `files` and `scripts/install-all.js` distribute `assets/*.svg` only—PNGs are excluded from npm packs and synced plugin caches to keep installs lightweight.
+
 ---
 
 ## FAQ
@@ -343,17 +410,22 @@ He will adjust his glasses, ask why you want five layers for one implementation,
 
 ---
 
-## Tests
+## Verification, Testing & Safety Guarantees
 
 ```bash
 npm test
 ```
 
-No dependencies. Node 18 or later.
+- **Test Suite:** Runs `97` tests across `11` suites via `node --test test/*.test.js` with zero external dependencies on Node `>= 18`.
+- **CI Hygiene ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Matrix-tested on Node 20 and Node 22 with SHA-pinned actions, `contents: read` permissions, `persist-credentials: false`, and an automated `npm pack --dry-run` allowlist check confirming PNGs, `test/`, workflows, and local state are never packaged.
+- **Filesystem & Process Safety ([`lib/fs-safe.js`](lib/fs-safe.js)):** Fail-closed symlink rejection across target and ancestor paths, bounded regular-file reads, atomic no-follow writes, staged directory swaps with rollback, and Windows `PATHEXT`/`cmd.exe` argument validation.
+- **Runtime Guardrails ([`hooks/guard.js`](hooks/guard.js)):** Fail-closed `PreToolUse` enforcement covering secrets, Source DLP, `.innerHTML` sinks, unsafe shell/code, immutable `.ai-audit/**`, `.crew.json`, dynamic sibling stores, and `$CREW_CONFIG_DIR` compartment walls.
 
-## License
+---
 
-[MIT](LICENSE).
+## License & Crew Universe
+
+Licensed under MIT — see [LICENSE](./LICENSE). Part of the **[Crew Universe](https://thecrewis.here)** (`https://thecrewis.here`).
 
 ---
 

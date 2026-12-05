@@ -1,36 +1,55 @@
-# The 5-Character Crew Architecture, Message Protocol & Memory Model
+# The Crew Universe Architecture, Message Protocol & Memory Model
 
-This document defines the inter-agent protocol, single-owner state storage, shared intake queue, message wire envelopes, and cross-session memory/learning architecture for the **5-Character Agent Universe**:
+This document defines the inter-agent protocol, single-owner state storage, shared intake queue, message wire envelopes, and unified `$CREW_CONFIG_DIR` 3-Tier Memory architecture for the **13-Persona [Crew Universe](https://thecrewis.here)** across **9 harnesses** (`claude`, `codex`, `copilot`, `cursor`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`), plus the **§4.5 Dynamic Drop-In Registry** for Nth domain specialists and optional security specialist **`TinFoil`** (`.tinfoil.json`):
 
-1. 🎯 **`RainMaker`** — **Value Val** (*Value-Based Valentino $\leftrightarrow$ Value-Based Valentina*) — Product Management, Market Analysis, Scope Cutline & Value Gatekeeper
-2. 🧢 **`PropellerHead`** — **Decomp Danny** (*Decomp Danny / Daniel $\leftrightarrow$ Decomp Dani / Daniella*) — Forward Systems/Feature Decomposition, Pre-Mortems & Reverse IR / Post-Mortem Forensics
-3. 🧔 **`NeckBeard`** — **Ashy Larry** (*Ashy Larry / Lawrence $\leftrightarrow$ Ashy Lari / Lauren*) — Principal Systems, Security & Scale Engineer (`Safe · Fast@Load · Done`)
-4. 🎨 **`Hipster`** — **Slick Sammy** (*Slick Sammy: Samuel $\leftrightarrow$ Samantha*) — Human Experience (UX/DX), Design Taste, Visual Polish & Live-Glass E2E Verifier
-5. 🧨 **`EdgeLord`** — **Ruckus Ronnie** (*Ruckus Ron / Ronald $\leftrightarrow$ Ruckus Ronica / Veronica*) — Adversarial Red-Team, Hostile Fuzzing, Concurrency Chaos & Boundary-Escape Breaker
+- **Governance:** `HeadHoncho` (`pipelinePriority: 10`, `.headhoncho.json`) — Executive governance, charter, escalation & read-only `.crew.json` policy
+- **Build Squad (5 core engineering peers):**
+  1. 🎯 **`RainMaker`** (`20`) — **Value Val** (*Valentino $\leftrightarrow$ Valentina*) — Product Management, Market Analysis, Scope Cutline & Value Gatekeeper (`.rainmaker.json` + `.rainmaker-inbox.jsonl`)
+  2. 🧢 **`PropellerHead`** (`30`) — **Decomp Danny** (*Danny $\leftrightarrow$ Dani*) — Forward Systems/Feature Decomposition, Pre-Mortems & Reverse IR / Post-Mortem Forensics (`.propellerhead.json`)
+  3. 🧔 **`NeckBeard`** (`40`) — **Ashy Larry** (*Larry $\leftrightarrow$ Lari*) — Principal Systems, Security & Scale Engineer (`Safe · Fast@Load · Done`, `.neckbeard.json`)
+  4. 🎨 **`Hipster`** (`50`) — **Slick Sammy** (*Samuel $\leftrightarrow$ Samantha*) — Human Experience (UX/DX), Design Taste, Visual Polish & Live-Glass E2E Verifier (`.hipster.json`)
+  5. 🧨 **`EdgeLord`** (`60`) — **Ruckus Ronnie** (*Ruckus Ron $\leftrightarrow$ Ronica*) — Adversarial Red-Team, Hostile Fuzzing, Concurrency Chaos & Boundary-Escape Breaker (`.edgelord.json`)
+- **Ship & Run:** `InfraSmith` (`70`), `UserChamp` (`100`), `RedLine` (`110`)
+- **Growth:** `StoryTeller` (`80`), `CloutChaser` (`90`), `MeasureUp` (`120`), `DealMaker` (`130`)
+- **§4.5 Dynamic Drop-In Personas & Optional Peers:** Any validated `*.json` descriptor in `$CREW_CONFIG_DIR/registry/personas/` (non-core/unsigned `pipelinePriority` clamped `>= 200`), plus optional security peer `TinFoil` (`.tinfoil.json`, read-only to NeckBeard).
 
 ---
 
 ## 1. Design Principles: Loose Coupling, Single-Owner State & PM Gatekeeping
 
-- **Independent Installation:** Each of the 5 projects is a standalone 8-harness plugin repository (`openasocket/RainMaker`, `openasocket/PropellerHead`, `openasocket/NeckBeard`, `openasocket/Hipster`, `openasocket/EdgeLord`). Any single plugin works on its own with zero errors if the other four are not installed.
-- **Automatic Peer Discovery:** When 2 or more Crew plugins are active in a workspace, their `SessionStart` and `SubagentStart` hooks detect each other's repo-local JSON stores and inject a compact `Crew Peers [active]` summary (`<= 240` chars) so every agent and child subagent obeys the active value cutline, root-cause invariants, UX constraints, and security load envelope.
+- **Independent Installation:** Each Crew persona is a standalone 9-harness plugin repository (`openasocket/NeckBeard`, etc.). Any single plugin works on its own with zero errors if peer plugins are not installed, and starts in standalone silent standby (`0` bytes injected) until activated.
+- **Automatic Peer Discovery & Context Budget:** [`hooks/ensemble.js`](../hooks/ensemble.js) discovers active peers across `$CREW_CONFIG_DIR/registry/personas/*.json`, the active harness plugin directory (Layer 2 `detectHarness` scoping), and repo-local `.<id>.json` stores, merging with the built-in 13-persona priority map (`headhoncho:10 .. dealmaker:130`, anti-hijack clamping non-core peers `>= 200`). When active, [`formatProjectContext`](../hooks/surface.js) emits the load target, trust-boundary map, architecture map, drift alert, and sanitized `Crew Peers [active]` summary inside a single combined budget of `MAP_BUDGET` (`1200` chars default, configurable via `NECKBEARD_MAP_CHARS`).
 - **Single-Owner State Rule (Zero Write Races):**
-  - Each character is the **sole writer** to its own repo-local JSON store (`.rainmaker.json`, `.propellerhead.json`, `.neckbeard.json`, `.hipster.json`, `.edgelord.json`).
-  - When running in parallel (e.g., **Claude Agent Teams** with 5 peer instances and child subagents across worktrees), no two characters ever mutate the same JSON file.
+  - Each persona is the **sole writer** to its own repo-local JSON store (`.<id>.json`). `.crew.json` is strictly read-only to agents.
+  - [`hooks/guard.js`](../hooks/guard.js) dynamically gathers every OTHER registered + built-in persona's `storeFile` (plus optional `.tinfoil.json`) and blocks all file, patch, symlink, and shell mutations targeting sibling stores or `.crew.json`.
+  - When running in parallel (e.g., **Claude Agent Teams** or multi-worktree swarms), no two personas ever mutate the same JSON file.
 - **Shared Lock-Free PM Intake Queue (`.rainmaker-inbox.jsonl`):**
-  - Any character or child subagent can **append** newly discovered findings, sibling bug variants, UX friction, or red-team exploits to `.rainmaker-inbox.jsonl`.
-  - **Only `RainMaker` (Value Val)** drains, triages, prioritizes, or rejects items from `.rainmaker-inbox.jsonl` into `.rainmaker.json`.
+  - Any persona or child subagent can **append** `< 4096B` LF-only sanitized JSON objects (audit findings, sibling bug variants, UX friction, red-team exploits) to `.rainmaker-inbox.jsonl`.
+  - **Only `RainMaker` (Value Val)** drains, triages, prioritizes, or rejects items from `.rainmaker-inbox.jsonl` into `.rainmaker.json`. Destructive shell operations (`rm`, `truncate`, `sed -i`, etc.) on `.rainmaker-inbox.jsonl` are blocked by `hooks/guard.js`.
 - **Universal Censorship Guard (`PreToolUse`):**
-  - Every Crew JSON store and `.rainmaker-inbox.jsonl` is strictly censored against secrets, URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, emails, and absolute local filesystem paths (`/Users/...`, `/home/...`, `C:\...`).
+  - Every Crew JSON store and `.rainmaker-inbox.jsonl` is strictly censored across raw, NFKC, JSON-escaped, URL-decoded, and Base64 views against secrets, URLs (`http://`, `https://`), internal hostnames, IPv4/IPv6 addresses, emails, and absolute local filesystem paths.
 
 ---
 
-## 2. Repo-Local State, Memory & Learning Stores (Schemas)
+## 2. Unified `$CREW_CONFIG_DIR` 3-Tier Memory vs. Operational & Telemetry Stores
 
-Each character maintains **three tiers of memory**:
-1. **Repo-Local Operational State & Learned Invariants (`.<project>.json`)** — Committed to Git by default (`shared: true`; `/<project> share off` moves it to `~/.config/<project>/projects/<repo>-<hash>.json`).
-2. **Cryptographic Turn & Incident Provenance (`.ai-audit/` VIBES Protocol)** — Shared content-addressed audit trail (`manifest.json` EVOLVE decisions, `annotations.jsonl` PRISM risk scores, `incidents/<ID>/incident.json` TRACE forensics).
-3. **Cross-Workspace Telemetry & Longitudinal Learning (`~/.config/<project>/telemetry/`)** — `sessions.jsonl`, `workspaces-meta.json`, and `dashboard.html`.
+Crew personas separate **long-lived cross-session memory** (`$CREW_CONFIG_DIR`, default `~/.config/crew`) from repo-local operational state, cryptographic provenance, and local telemetry:
+
+### 2.0 Unified `$CREW_CONFIG_DIR` 3-Tier Memory (`hooks/memory.js`)
+- **Tier 1 (Agent-Local, bounded buckets under `$CREW_CONFIG_DIR/memory/agents/<id>/`):**
+  - `preferences.jsonl` (`<= 24`), `insights.jsonl` (`<= 40`), `learned-skills/<slug>.md` (`<= 20`), `dead-ends.jsonl` (`<= 32`).
+- **Tier 2 (Team / Enclave Shared):**
+  - Commercial: `$CREW_CONFIG_DIR/memory/teams/<team-slug>/{canon-truth.json, causal-graph.jsonl}`
+  - Regulated enclaves (`cmmc`, `finsec`, `hipaa`): `$CREW_CONFIG_DIR/enclaves/<enclave-id>/team-memory/{canon-truth.json, causal-graph.jsonl}`
+- **Tier 3 (GRPO Outcome Signals & Deviation-Driven Top-K Injection):**
+  - Commercial: `$CREW_CONFIG_DIR/memory/grpo-signals.jsonl`
+  - Regulated enclaves: `$CREW_CONFIG_DIR/enclaves/<enclave-id>/grpo-signals.jsonl`
+- **Hard Compliance Compartment Wall & Budget:** `hooks/memory.js` and `hooks/guard.js` block untrusted payloads from entering `preferences.jsonl` or `learned-skills/`, block regulated markings (`CUI//`, `ITAR`, `HIPAA-PHI`, `PCI-PAN`) from commercial `memory/`, enforce `< 4096B` LF-only JSONL lines, and cap the `SessionStart` compact digest at `<= 800` tokens (`0` tokens when empty; top-K injection `<= 1,500–2,500` tokens).
+
+### Companion Workspace & Telemetry Stores (Distinct from 3-Tier Memory)
+1. **Repo-Local Operational State (`.<id>.json`)** — Committed to Git by default (`shared: true`; `/<persona> share off` moves it to `~/.config/<persona>/projects/<repo>-<hash>.json` and excludes via `.git/info/exclude`).
+2. **Cryptographic Turn & Incident Provenance (`.ai-audit/` VIBES Protocol)** — Shared content-addressed audit trail (`manifest.json` EVOLVE decisions, `annotations.jsonl` PRISM risk scores, `incidents/<ID>/incident.json` TRACE forensics); strictly read-only to agents under `hooks/guard.js`.
+3. **Cross-Workspace Local Telemetry (`~/.config/<persona>/telemetry/`)** — `sessions.jsonl`, `workspaces-meta.json`, and `dashboard.html` (100% local, zero network calls).
 
 ### 2.1 `.rainmaker.json` (Sole Owner: `RainMaker` / Value Val)
 ```json
@@ -65,7 +84,7 @@ Each character maintains **three tiers of memory**:
 ```
 
 ### 2.2 `.rainmaker-inbox.jsonl` (Append: Any Crew Agent/Subagent · Drain/Gatekeep: `RainMaker` Only)
-Each line is an atomic JSON object appended by `PropellerHead`, `NeckBeard`, `Hipster`, or `EdgeLord`:
+Each line is an atomic `< 4096B` LF-only JSON object appended by a peer persona:
 ```json
 {"id":"nb-m3k9a1","timestampIso":"2026-11-22T22:50:00Z","from":"neckbeard","persona":"Ashy Larry","kind":"audit-finding","boundary":"hooks/band-import.js->proc","ePatch":"15m (12 LOC)","summary":"Enforce argument array in background watcher spawn","status":"pending"}
 {"id":"ph-a8f2c0","timestampIso":"2026-11-22T22:51:00Z","from":"propellerhead","persona":"Decomp Danny","kind":"variant-cluster","boundary":"hooks/band/dashboard.ts->serde","ePatch":"10m (6 LOC)","summary":"2 sibling template-literal newline escape variants found across dashboard generators","status":"pending"}
@@ -74,7 +93,7 @@ Each line is an atomic JSON object appended by `PropellerHead`, `NeckBeard`, `Hi
 ```
 
 ### 2.3 `.propellerhead.json` (Sole Owner: `PropellerHead` / Decomp Danny & Dani)
-Stores **both** Forward Decomposition DAGs (`activeSlices`) and Reverse IR / Post-Mortem causal chains & permanent learned invariants (`invariants`, `causalChains`, `premortems`):
+Stores **both** Forward Decomposition DAGs (`dagSlices`) and Reverse IR / Post-Mortem causal chains & permanent learned invariants (`invariants`, `causalChains`, `premortems`):
 ```json
 {
   "shared": true,
@@ -132,7 +151,7 @@ Stores **both** Forward Decomposition DAGs (`activeSlices`) and Reverse IR / Pos
 ```
 
 ### 2.4 `.neckbeard.json` (Sole Owner: `NeckBeard` / Ashy Larry & Lari)
-Stores `load`, `boundaryLoad`, `boundaries` (`external` & `internal`), and `architecture` (`fileCount`, `moduleCount`, `bridgeCount`, `flowCount`, `modules`, `flows`).
+Stores `shared`, `load`, `boundaryLoad`, `boundaries` (`external` & `internal`), and `architecture` (`fileCount`, `moduleCount`, `boundaryFileCount`, `bridgeCount`, `flowCount`, `modules`, `flows`).
 
 ### 2.5 `.hipster.json` (Sole Owner: `Hipster` / Slick Sammy)
 Stores UX/DX taste invariants, 5-second comprehension flows, accessibility/contrast gates, and live-glass E2E verification proofs:
@@ -192,7 +211,7 @@ Stores red-team attack vectors fired, hostile payloads, concurrency stress tests
 
 ## 3. Inter-Agent Wire Message Format (Claude Agent Teams, Swarms & Subagents)
 
-When the 5 characters communicate via **Claude Agent Teams** (`SendMessage` / shared message board), **Antigravity/Codex subagents** (`invoke_subagent` / `send_message`), or **Maestro playbooks**, every message uses a deterministic **Header Tag** + **Body** + **Character Mandatory Footer** so peer agents can parse handoffs with zero ambiguity:
+When Crew personas communicate via **Claude Agent Teams** (`SendMessage` / shared message board), **Antigravity/Codex subagents** (`invoke_subagent` / `send_message`), or **Maestro playbooks**, every message uses a deterministic **Header Tag** + **Body** + **Character Mandatory Footer** so peer agents can parse handoffs with zero ambiguity:
 
 ### 3.1 `RainMaker` (Value Val) $\rightarrow$ Crew Assignment Envelope
 ```text
@@ -218,8 +237,16 @@ Symptom traps rejected: Do not compute flows only in browser JS; persist sanitiz
 Invariant required: sanitizeArchitecture must reject .env paths, unknown roles, and self-loop flows (mod->mod).
 ```
 
-### 3.3 `NeckBeard` (Ashy Larry/Lari) $\rightarrow$ Implementation / 3-Gate Review Envelope
+### 3.3 `NeckBeard` (Ashy Larry/Lari) $\rightarrow$ Gate, Implementation, Review & Escalation Envelopes
 `[NECKBEARD-DONE]` and the `Done` gate require **raw verbatim test/command stdout and exit code** from the thread's isolated worktree (prose summaries alone fail). Unattended Autopilot executes strictly inside isolated worktrees with dedicated `CREW_PORT_BASE`, `CREW_DB_PATH`, and `CREW_TMP_DIR` allocations while obeying `[PROPELLERHEAD-SPEC]` `filesOutOfScope` fences (`INV-LLM-06`). Prefer cross-model-family `neckbeard-reviewer` / `EdgeLord` review whenever `>= 2` model families are available, and halt builder↔reviewer loops at max 3 rounds for `[CREW-PUSHBACK]` escalation (`INV-LLM-07`).
+
+**Pre-write gate framing (`[NECKBEARD-GATE]`):**
+```text
+[NECKBEARD-GATE id=VAL-01 boundary=hooks/surface.js->fs load="5000 local sessions, p95 < 50ms" rung=2-reuse]
+Reusing listFiles and readHead in hooks/surface.js; rejecting symlinks fail-closed via lib/fs-safe.js.
+```
+
+**Completed implementation handoff (`[NECKBEARD-DONE]`):**
 ```text
 [NECKBEARD-DONE id=VAL-01 files=hooks/surface.js,hooks/band-import.js,hooks/band/dashboard.ts,test/hooks.test.js hostile_test=test/hooks.test.js drift=0 exit=0]
 Implemented buildArchitectureMap and sanitizeArchitecture using existing listFiles and readHead helpers; added hostile-input test for .env and self-loop flows.
@@ -231,6 +258,21 @@ Stdout (verbatim):
 Load assumed: 5,000 local sessions across 60 workspaces, p95 hook latency < 50ms.
 Not checked: Python/Go relative package import resolution.
 Risk to decide: None.
+```
+
+**Independent 3-Gate review verdict (`[NECKBEARD-REVIEW]`):**
+```text
+[NECKBEARD-REVIEW id=VAL-01 verdict=PASS|BLOCK must_fix=0 should_fix=0 variants_checked=2 round=1]
+Verified Safe, Fast@Load, and Done gates against diff and sibling call sites; hostile-input test reproduced and passed (exit 0).
+```
+
+**Cross-persona escalation & state sync (`[CREW-PUSHBACK]` & `[CREW-SYNC]`):**
+```text
+[CREW-PUSHBACK id=VAL-01 from=neckbeard to=headhoncho gate=Safe round=3]
+Builder-reviewer loop reached max 3 rounds on unvalidated symlink escape at hooks/surface.js->fs; escalating for executive decision (Safe gate non-overridable).
+
+[CREW-SYNC id=VAL-01 from=neckbeard store=.neckbeard.json peers=propellerhead,hipster,edgelord]
+Updated boundaries and architecture in .neckbeard.json; 0 unreviewed boundary drift.
 ```
 
 ### 3.4 `Hipster` (Slick Sammy) $\rightarrow$ UX/DX & Live-Glass Verification Envelope

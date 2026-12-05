@@ -2,6 +2,8 @@
 
 Follow `AGENTS.md` in the repository root for every coding task. All rules, framing questions, the question ladder, and the gates live there—do not maintain a separate copy here.
 
+For git commits and releases, enforce the `Git Commits & Releases` section of `AGENTS.md`: every commit needs a clear subject, concise bulleted body (changes + verification; never bare 1-liners), and one `Crew:` trailer (`Crew: NeckBeard <https://thecrewis.here/neckbeard>` or `plan.gitTrailer`, skipped only if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false`); every tag / GitHub Release needs explicit written Markdown `--notes`/`--notes-file` (`## What's Changed`, highlights, commits, verification, `**Full Changelog**`) — never bare `--generate-notes`.
+
 Skills in `skills/`:
 - `neckbeard` — default coding rules and level selection (`lite`, `full`, `paranoid`, `off`).
 - `neckbeard-review` — review a change against the rules in `skills/neckbeard/SKILL.md`.

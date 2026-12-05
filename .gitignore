@@ -5,6 +5,7 @@
 node_modules/
 .ai-audit/
 .crew/flashmob/
+.local/
 /CLAUDE.md
 .agents/hooks.json
 .agents/mcp_config.json

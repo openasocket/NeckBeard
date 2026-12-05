@@ -87,6 +87,17 @@ const ALLOWED_ARCH_ROLES = new Set([
   'gateway', 'interface', 'service', 'persistence', 'security', 'runtime', 'pipeline', 'core',
 ]);
 
+// Closed enums and validation patterns for optional .neckbeard.json `benchmarks` baselines.
+const ALLOWED_BENCHMARK_TOOLS = new Set(['hyperfine', 'oha', 'k6']);
+const BENCHMARK_METRIC_KEYS = Object.freeze([
+  'p50Ms', 'p95Ms', 'p99Ms', 'meanMs', 'maxRssMb', 'rps', 'samples',
+]);
+const BENCHMARK_TARGET_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const BENCHMARK_ISO_DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$/;
+const BENCHMARK_COMMIT_RE = /^[0-9a-f]{7,40}$/i;
+const FORBIDDEN_BENCHMARK_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_BENCHMARKS = 64;
+
 // Patterns that must always be censored from load strings, .neckbeard.json, inbox, or memory entries.
 const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|intranet|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|tmp|Volumes|etc|root)\/\S+|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-)[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/gi;
 
@@ -757,6 +768,63 @@ function sanitizeArchitecture(raw) {
   };
 }
 
+function sanitizeBenchmarks(raw, maxEntries = MAX_BENCHMARKS) {
+  if (!isPlainObject(raw)) return {};
+  const limit = Number.isFinite(Number(maxEntries)) && Number(maxEntries) > 0
+    ? Math.floor(Number(maxEntries))
+    : MAX_BENCHMARKS;
+  const out = {};
+  let count = 0;
+
+  for (const [rawSlug, entry] of Object.entries(raw)) {
+    if (count >= limit) break;
+    if (typeof rawSlug !== 'string' || !BENCHMARK_TARGET_RE.test(rawSlug)) continue;
+    if (FORBIDDEN_BENCHMARK_KEYS.has(rawSlug)) continue;
+    if (findSensitiveMatch(rawSlug)) continue;
+    if (!isPlainObject(entry)) continue;
+
+    const tool = typeof entry.tool === 'string' ? entry.tool : '';
+    if (!ALLOWED_BENCHMARK_TOOLS.has(tool)) continue;
+
+    const clean = { tool };
+    let metricCount = 0;
+    for (const metricKey of BENCHMARK_METRIC_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(entry, metricKey)) continue;
+      const val = entry[metricKey];
+      if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+        clean[metricKey] = val === 0 ? 0 : val;
+        metricCount += 1;
+      }
+    }
+    if (metricCount === 0) continue;
+
+    if (typeof entry.recordedAt === 'string') {
+      const recordedAt = entry.recordedAt;
+      if (
+        BENCHMARK_ISO_DATE_RE.test(recordedAt) &&
+        Number.isFinite(Date.parse(recordedAt)) &&
+        !findSensitiveMatch(recordedAt)
+      ) {
+        clean.recordedAt = recordedAt;
+      }
+    }
+
+    if (typeof entry.commit === 'string') {
+      if (BENCHMARK_COMMIT_RE.test(entry.commit)) {
+        const commit = entry.commit.toLowerCase();
+        if (!findSensitiveMatch(entry.commit) && !findSensitiveMatch(commit)) {
+          clean.commit = commit;
+        }
+      }
+    }
+
+    out[rawSlug] = clean;
+    count += 1;
+  }
+
+  return out;
+}
+
 // Censors and normalizes a .neckbeard.json object so no secrets, URLs, hostnames, IPs, or absolute paths can be stored.
 function sanitizeProjectConfig(cfg = {}) {
   const b = (cfg && cfg.boundaries) || {};
@@ -784,6 +852,10 @@ function sanitizeProjectConfig(cfg = {}) {
   const arch = sanitizeArchitecture(cfg.architecture);
   if (arch && (arch.modules.length > 0 || arch.flows.length > 0 || arch.fileCount > 0)) {
     out.architecture = arch;
+  }
+  const benchmarks = sanitizeBenchmarks(cfg.benchmarks);
+  if (Object.keys(benchmarks).length > 0) {
+    out.benchmarks = benchmarks;
   }
   return out;
 }
@@ -952,12 +1024,28 @@ function writeProjectConfig(root = process.cwd(), patch = {}, env = process.env,
   const resolvedArch = (candidateArch && Array.isArray(candidateArch.modules) && candidateArch.modules.length > 0)
     ? candidateArch
     : buildArchitectureMap(root, 16, 24, scanOpts);
+  const nextBenchmarks = Object.create(null);
+  if (patch.benchmarks !== null) {
+    if (isPlainObject(existing.benchmarks)) {
+      for (const [k, v] of Object.entries(existing.benchmarks)) {
+        if (!FORBIDDEN_BENCHMARK_KEYS.has(k)) nextBenchmarks[k] = v;
+      }
+    }
+    if (isPlainObject(patch.benchmarks)) {
+      for (const [k, v] of Object.entries(patch.benchmarks)) {
+        if (FORBIDDEN_BENCHMARK_KEYS.has(k)) continue;
+        if (v === null) delete nextBenchmarks[k];
+        else nextBenchmarks[k] = v;
+      }
+    }
+  }
   const merged = sanitizeProjectConfig({
     shared: patch.shared !== undefined ? patch.shared : existing.shared,
     load: patch.load !== undefined ? patch.load : existing.load,
     boundaryLoad: nextBoundaryLoad,
     boundaries: resolvedBounds,
     architecture: resolvedArch,
+    benchmarks: nextBenchmarks,
   });
 
   const localFile = localProjectFile(root, env);
@@ -1402,6 +1490,7 @@ module.exports = {
   sanitizeLoad,
   sanitizeBoundaryLoad,
   sanitizeArchitecture,
+  sanitizeBenchmarks,
   sanitizeProjectConfig,
   stripInvisibleChars,
   normalizeUnicode,
@@ -1436,6 +1525,9 @@ module.exports = {
   ALLOWED_SINKS,
   ALLOWED_LOAD_KEYS,
   ALLOWED_ARCH_ROLES,
+  ALLOWED_BENCHMARK_TOOLS,
+  BENCHMARK_METRIC_KEYS,
+  BENCHMARK_TARGET_RE,
   BOUNDARY_DETECTORS,
   CATEGORIES,
 };

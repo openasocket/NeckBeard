@@ -1673,3 +1673,133 @@ test('band TypeScript verification supports Node 20 without native TS stripping 
     /missing inline <script>/
   );
 });
+
+test('sanitizeBenchmarks fails closed on hostile inputs and preserves baselines across ensureFreshBoundaryMap', () => {
+  const {
+    sanitizeBenchmarks,
+    checkNeckbeardJson,
+  } = require('../hooks/surface');
+
+  const rawHostile = JSON.parse(JSON.stringify({
+    'hook-startup.v1': {
+      tool: 'hyperfine',
+      p50Ms: 12.4,
+      p95Ms: 18.2,
+      p99Ms: 21.7,
+      meanMs: 13.1,
+      maxRssMb: 34.5,
+      rps: 0,
+      samples: 20,
+      recordedAt: '2026-12-05T17:00:00Z',
+      commit: '219E933ABCDEF',
+      url: 'https://internal.corp/secret',
+      cmd: '/Users/alice/run.sh',
+      token: GH,
+    },
+    'api_health': {
+      tool: 'oha',
+      p95Ms: 9.5,
+      rps: 1450.25,
+      recordedAt: 'https://evil.example/leak',
+      commit: 'not-a-hex-sha',
+    },
+    'load-checkout': {
+      tool: 'k6',
+      p50Ms: 0,
+      maxRssMb: -5,
+      samples: '100',
+      recordedAt: '2026-12-05',
+      commit: 'deadbeef',
+    },
+    'zero-metrics': { tool: 'hyperfine', p50Ms: -1, p95Ms: 'bad', meanMs: null },
+    'bad-tool': { tool: 'wrk', p50Ms: 5 },
+    'upper-tool': { tool: 'HYPERFINE', p50Ms: 5 },
+    'UpperSlug': { tool: 'hyperfine', p50Ms: 5 },
+    '../escape': { tool: 'hyperfine', p50Ms: 5 },
+    '10.0.0.12': { tool: 'oha', p95Ms: 5 },
+    'db.internal': { tool: 'k6', p95Ms: 5 },
+    'constructor': { tool: 'hyperfine', p50Ms: 5 },
+    'prototype': { tool: 'hyperfine', p50Ms: 5 },
+    ['a'.repeat(65)]: { tool: 'hyperfine', p50Ms: 5 },
+  }));
+  // Inject own __proto__ key via JSON.parse to test prototype-pollution resistance
+  const protoHostile = JSON.parse('{"__proto__":{"tool":"hyperfine","p50Ms":1},"ok-bench":{"tool":"hyperfine","p50Ms":4.2}}');
+  const protoClean = sanitizeBenchmarks(protoHostile);
+  assert.deepStrictEqual(Object.keys(protoClean), ['ok-bench']);
+  assert.strictEqual(({}).p50Ms, undefined);
+
+  // Also check non-finite numbers directly (JSON.stringify turns NaN/Infinity into null)
+  rawHostile['nan-only'] = { tool: 'hyperfine', p50Ms: Number.NaN, p95Ms: Number.POSITIVE_INFINITY };
+  rawHostile['neg-zero'] = { tool: 'k6', p50Ms: -0 };
+
+  const clean = sanitizeBenchmarks(rawHostile);
+  assert.deepStrictEqual(Object.keys(clean).sort(), ['api_health', 'hook-startup.v1', 'load-checkout', 'neg-zero']);
+  assert.deepStrictEqual(clean['hook-startup.v1'], {
+    tool: 'hyperfine',
+    p50Ms: 12.4,
+    p95Ms: 18.2,
+    p99Ms: 21.7,
+    meanMs: 13.1,
+    maxRssMb: 34.5,
+    rps: 0,
+    samples: 20,
+    recordedAt: '2026-12-05T17:00:00Z',
+    commit: '219e933abcdef',
+  });
+  assert.deepStrictEqual(clean['api_health'], { tool: 'oha', p95Ms: 9.5, rps: 1450.25 });
+  assert.deepStrictEqual(clean['load-checkout'], { tool: 'k6', p50Ms: 0, recordedAt: '2026-12-05', commit: 'deadbeef' });
+  assert.strictEqual(Object.is(clean['neg-zero'].p50Ms, 0), true);
+
+  // Sanitized project config ALWAYS passes fail-closed checkNeckbeardJson
+  const cfgObj = sanitizeProjectConfig({ shared: true, load: '500 rps', benchmarks: rawHostile });
+  assert.strictEqual(checkNeckbeardJson(JSON.stringify(cfgObj)), null);
+
+  // Round-trip persistence and survival across ensureFreshBoundaryMap refresh
+  const dir = tmpState();
+  const cfgHome = tmpState();
+  const env = { ...process.env, NECKBEARD_STATE_DIR: tmpState(), XDG_CONFIG_HOME: cfgHome };
+  try {
+    fs.writeFileSync(path.join(dir, 'api.js'), "app.get('/health', (req, res) => res.send('ok'));\n");
+    writeProjectConfig(dir, {
+      load: '500 rps, p95 < 50ms',
+      boundaries: buildBoundaryMap(dir),
+      benchmarks: {
+        'hook-startup.v1': {
+          tool: 'hyperfine',
+          p50Ms: 12.4,
+          p95Ms: 18.2,
+          maxRssMb: 34.5,
+          recordedAt: '2026-12-05T17:00:00Z',
+          commit: '219e933',
+          url: 'https://secret.internal/drop-me',
+        },
+      },
+    }, env);
+
+    const diskRaw = fs.readFileSync(path.join(dir, '.neckbeard.json'), 'utf8');
+    assert.strictEqual(checkNeckbeardJson(diskRaw), null);
+    assert.ok(!diskRaw.includes('secret.internal'));
+
+    // Add a new boundary file, backdate .neckbeard.json mtime, and force ensureFreshBoundaryMap refresh
+    fs.writeFileSync(path.join(dir, 'worker.js'), "const { execFileSync } = require('child_process'); execFileSync('echo');\n");
+    const past = new Date(Date.now() - 10_000);
+    fs.utimesSync(path.join(dir, '.neckbeard.json'), past, past);
+    const refreshed = ensureFreshBoundaryMap(dir, env, 1);
+    assert.ok(refreshed.boundaries.internal.exec.includes('worker.js->proc'));
+    assert.deepStrictEqual(refreshed.benchmarks['hook-startup.v1'], {
+      tool: 'hyperfine',
+      p50Ms: 12.4,
+      p95Ms: 18.2,
+      maxRssMb: 34.5,
+      recordedAt: '2026-12-05T17:00:00Z',
+      commit: '219e933',
+    });
+
+    // Deleting a single benchmark with null removes only that entry; removing last omits benchmarks key
+    const afterDelete = writeProjectConfig(dir, { benchmarks: { 'hook-startup.v1': null } }, env);
+    assert.strictEqual('benchmarks' in afterDelete, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(cfgHome, { recursive: true, force: true });
+  }
+});

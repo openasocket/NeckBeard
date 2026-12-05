@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Neckbeard Map
 
-Scan the repository's tracked production source files, refresh both `"boundaries"` and `"architecture"` in `.neckbeard.json` (or `~/.config/neckbeard/projects/<repo>.json` when `shared: false`), and sync the workspace topology into `~/.config/neckbeard/telemetry/workspaces-meta.json` and `dashboard.html`.
+Scan the repository's tracked production source files, refresh both `"boundaries"` and `"architecture"` in `.neckbeard.json` (or `~/.config/neckbeard/projects/<repo>-<hash>.json` with a 16-char SHA-256 path hash when `shared: false`), and sync the workspace topology into `~/.config/neckbeard/telemetry/workspaces-meta.json` and `dashboard.html`.
 
 ## Execution
 

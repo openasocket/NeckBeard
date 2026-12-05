@@ -13,11 +13,11 @@ Show the project's local telemetry and security scoreboard. One-shot report; edi
 
 1. **VIBES Protocol (`.ai-audit/manifest.json` & `.ai-audit/annotations.jsonl`):** When `.ai-audit/` is present in the repository, default to reading it first for session timelines, file line-range deltas (`created` / `modified` / `deleted`), PRISM `risk_score` distributions, EVOLVE `decision` counts, and TRACE incident/IoC resolution counts.
 2. **Project Load & Trust-Boundary Store (`.neckbeard.json` or `~/.config/neckbeard/projects/`):** Read the project's default load target, sharing status (`shared: true` in Git vs. `shared: false` local), and internal/external trust-boundary counts.
-3. **Local Telemetry Store & Guard Counters (`~/.config/neckbeard/telemetry/sessions.jsonl` & `guard-stats.json`):** Read recorded session cost (`$`), token totals, active agent time, definition reuse %, net refactor line deltas, and `PreToolUse` guard blocks.
+3. **Local Telemetry Store & Guard Counters (`~/.config/neckbeard/telemetry/sessions.jsonl` & `$NECKBEARD_STATE_DIR/guard-stats.json`, default `${TMPDIR:-/tmp}/neckbeard-<uid>/guard-stats.json`):** Read recorded session cost (`$`), token totals, active agent time, definition reuse %, net refactor line deltas, and `PreToolUse` guard blocks.
 
 ## Execution
 
-Run `node hooks/band-import.js --summary` (from the NeckBeard plugin root or repository root) to aggregate `.ai-audit/` VIBES records, session transcripts, and guard counters and regenerate `~/.config/neckbeard/telemetry/dashboard.html`. If the user asks to open the visual board, run `node hooks/band-import.js --open` (or `/neckbeard band board`).
+Run `node <neckbeard-root>/hooks/band-import.js --summary` in the target repository root (where `<neckbeard-root>` is the NeckBeard repository or installed plugin directory) to aggregate `.ai-audit/` VIBES records, session transcripts, and guard counters and regenerate `~/.config/neckbeard/telemetry/dashboard.html`. If the user asks to open the visual board, run `node <neckbeard-root>/hooks/band-import.js --open` in the target repository root (or `/neckbeard band board`).
 
 Present the summary clearly with:
 - **Load Target & Sharing Mode** (`.neckbeard.json` shared vs. local)

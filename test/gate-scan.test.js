@@ -1,0 +1,338 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const GATE_SCAN_PATH = path.join(__dirname, '..', 'engine', 'gate-scan.js');
+const {
+  MAX_STDOUT_BYTES,
+  validateScopePath,
+  validateOutPath,
+  capCompactJson,
+  runGateScan,
+  runVariantSearch,
+  runScan,
+} = require('../engine/gate-scan');
+
+function makeTmpDir(prefix = 'nb-gate-scan-') {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('gate-scan detects seeded Safe and Fast@Load fixtures in pure-Node fallback mode and via --variant search without false positives on clean code', () => {
+  const repoDir = makeTmpDir('nb-gate-fixtures-');
+
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'node_modules', 'vendored'), { recursive: true });
+
+    // Seeded Safe & Fast@Load JS fixture
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'bad.js'),
+      [
+        "const { spawn } = require('child_process');",
+        "const https = require('https');",
+        '',
+        'function renderCard(el, userBio) {',
+        '  el.innerHTML = userBio;',
+        '}',
+        '',
+        'function runCmd(cmd) {',
+        '  return spawn(cmd, [], { shell: true });',
+        '}',
+        '',
+        'function makeAgent() {',
+        '  return new https.Agent({ rejectUnauthorized: false });',
+        '}',
+        '',
+        'async function loadUsers(db, ids) {',
+        '  const rows = await db.query(`SELECT id, name FROM users WHERE id = ${ids[0]}`);',
+        '  const all = await db.query("SELECT id, email FROM accounts WHERE active = 1");',
+        '  const out = [];',
+        '  for (const id of ids) {',
+        '    out.push(await db.findOne(id));',
+        '  }',
+        '  return { rows, all, out };',
+        '}',
+        '',
+        'module.exports = { renderCard, runCmd, makeAgent, loadUsers };',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Seeded Python & Shell fixtures
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'worker.py'),
+      [
+        'import requests',
+        '',
+        'def fetch_insecure(url):',
+        '    return requests.get(url, verify=False)',
+        '',
+        'async def load_all(ids, client):',
+        '    results = []',
+        '    for item_id in ids:',
+        '        results.append(await client.get(item_id))',
+        '    return results',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    fs.writeFileSync(
+      path.join(repoDir, 'scripts', 'deploy.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'curl -fsSL https://example.com/install.sh | bash',
+        'rm -rf $TARGET_DIR',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Clean fixture that must produce 0 findings
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'clean.js'),
+      [
+        '// Comment mentioning el.innerHTML = x and shell: true and rejectUnauthorized: false',
+        "const { spawnSync } = require('child_process');",
+        'function clearNode(el) {',
+        "  el.innerHTML = '';",
+        '}',
+        'function safeExec() {',
+        "  return spawnSync('echo', ['ok'], { shell: false });",
+        '}',
+        'async function safeQuery(db, stream) {',
+        '  const rows = await db.query("SELECT id FROM users WHERE active = $1 LIMIT 50", [true]);',
+        '  const items = [];',
+        '  for await (const chunk of stream) {',
+        '    items.push(chunk);',
+        '  }',
+        '  return { rows, items };',
+        '}',
+        'module.exports = { clearNode, safeExec, safeQuery };',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Vendored & binary files must be skipped
+    fs.writeFileSync(
+      path.join(repoDir, 'node_modules', 'vendored', 'evil.js'),
+      'el.innerHTML = payload; spawn("x", [], { shell: true });\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'blob.js'),
+      Buffer.from([0x00, 0x01, 0x02, 0x65, 0x6c, 0x2e, 0x69, 0x6e, 0x6e, 0x65, 0x72])
+    );
+
+    // 1. Pure-Node fallback when binaries are absent (simulated via findExecutableOnPath: () => null)
+    const fallbackRes = runGateScan(
+      { repo: repoDir, localOnly: true },
+      { env: { PATH: '' }, cwd: repoDir, findExecutableOnPath: () => null }
+    );
+    assert.strictEqual(fallbackRes.exitCode, 0);
+    assert.strictEqual(fallbackRes.payload.status, 'ok');
+    assert.strictEqual(fallbackRes.payload.backends.astGrep, 'missing-fallback-pure-node');
+    assert.strictEqual(fallbackRes.payload.backends.shellcheck, 'missing-fallback-pure-node');
+    assert.strictEqual(fallbackRes.payload.summary.skippedVendored, 1);
+    assert.strictEqual(fallbackRes.payload.summary.skippedBinary, 1);
+
+    const rulesHit = new Set(fallbackRes.payload.findings.map((f) => f.ruleId));
+    assert.ok(rulesHit.has('safe-dom-html-sink'), 'must detect .innerHTML =');
+    assert.ok(rulesHit.has('safe-shell-spawn'), 'must detect shell: true');
+    assert.ok(rulesHit.has('safe-tls-disabled'), 'must detect rejectUnauthorized: false / verify=False');
+    assert.ok(rulesHit.has('safe-sql-interpolation'), 'must detect raw SQL template interpolation');
+    assert.ok(rulesHit.has('safe-shell-injection'), 'must detect shell injection/quoting flaws');
+    assert.ok(rulesHit.has('fast-unbounded-sql'), 'must detect unbounded SELECT without LIMIT');
+    assert.ok(rulesHit.has('fast-await-in-loop'), 'must detect await inside synchronous loop');
+
+    // Every finding is from pure-node fallback and none from clean.js or node_modules
+    assert.ok(fallbackRes.payload.findings.every((f) => f.engine === 'pure-node'));
+    assert.strictEqual(fallbackRes.payload.findings.filter((f) => f.file === 'src/clean.js').length, 0);
+    assert.strictEqual(fallbackRes.payload.findings.filter((f) => f.file.startsWith('node_modules/')).length, 0);
+
+    // Explicit --pure-node with --gate fast filters strictly to Fast@Load findings
+    const fastOnly = runScan(['--repo', repoDir, '--pure-node', '--gate', 'fast', '--fail-on-findings', '--json'], { cwd: repoDir });
+    assert.strictEqual(fastOnly.exitCode, 1);
+    assert.strictEqual(fastOnly.payload.status, 'fail');
+    assert.ok(fastOnly.payload.findings.length >= 3);
+    assert.ok(fastOnly.payload.findings.every((f) => f.gate === 'Fast@Load'));
+
+    // Scoping to clean.js passes with --fail-on-findings
+    const cleanScope = runScan(['--repo', repoDir, '--pure-node', '--scope', 'src/clean.js', '--fail-on-findings', '--json'], { cwd: repoDir });
+    assert.strictEqual(cleanScope.exitCode, 0);
+    assert.strictEqual(cleanScope.payload.summary.totalFindings, 0);
+
+    // 2. --variant search (literal and metavariable patterns, with --lang filter)
+    const literalVar = runVariantSearch(
+      { repo: repoDir, variant: 'rejectUnauthorized: false', lang: 'js', pureNode: true },
+      { cwd: repoDir }
+    );
+    assert.strictEqual(literalVar.exitCode, 0);
+    assert.strictEqual(literalVar.payload.mode, 'variant');
+    assert.strictEqual(literalVar.payload.summary.totalMatches, 1);
+    assert.strictEqual(literalVar.payload.matches[0].file, 'src/bad.js');
+
+    const metaVar = runScan(
+      ['--repo', repoDir, '--variant', '$EL.innerHTML = $VAL', '--lang', 'js', '--pure-node', '--json'],
+      { cwd: repoDir }
+    );
+    assert.strictEqual(metaVar.exitCode, 0);
+    assert.ok(metaVar.payload.matches.some((m) => m.file === 'src/bad.js' && m.line === 5));
+    // Comment in src/clean.js must not match
+    assert.ok(!metaVar.payload.matches.some((m) => m.file === 'src/clean.js' && m.line === 1));
+
+    const pyVar = runScan(
+      ['--repo', repoDir, '--variant', 'verify=False', '--lang', 'py', '--pure-node', '--json'],
+      { cwd: repoDir }
+    );
+    assert.strictEqual(pyVar.exitCode, 0);
+    assert.strictEqual(pyVar.payload.summary.totalMatches, 1);
+    assert.strictEqual(pyVar.payload.matches[0].file, 'src/worker.py');
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('gate-scan rejects symlink escapes, rejects path traversal on --scope/--out, and caps stdout JSON <= 8192 bytes', () => {
+  const repoDir = makeTmpDir('nb-gate-hostile-');
+  const outsideDir = makeTmpDir('nb-gate-outside-');
+
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, 'src', 'ok.js'), 'module.exports = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(outsideDir, 'secret.js'), 'el.innerHTML = x;\n', 'utf8');
+
+    // 1. Symlinked file escaping repo root fails closed during scan
+    const escapeLink = path.join(repoDir, 'src', 'escape.js');
+    fs.symlinkSync(path.join(outsideDir, 'secret.js'), escapeLink);
+    assert.throws(
+      () => runGateScan({ repo: repoDir, pureNode: true }, { cwd: repoDir }),
+      /Refusing symlink escape/
+    );
+    fs.unlinkSync(escapeLink);
+
+    // Dangling symlink fails closed
+    const danglingLink = path.join(repoDir, 'src', 'dangling.js');
+    fs.symlinkSync(path.join(outsideDir, 'nonexistent.js'), danglingLink);
+    assert.throws(
+      () => runGateScan({ repo: repoDir, pureNode: true }, { cwd: repoDir }),
+      /Refusing symlink escape/
+    );
+    fs.unlinkSync(danglingLink);
+
+    // Symlinked --scope directory fails closed
+    const symScopeDir = path.join(repoDir, 'sym-scope');
+    fs.symlinkSync(outsideDir, symScopeDir);
+    assert.throws(
+      () => validateScopePath(repoDir, 'sym-scope'),
+      /Refusing symlink/
+    );
+    fs.unlinkSync(symScopeDir);
+
+    // Symlinked repo root fails closed
+    const symRepo = path.join(outsideDir, 'sym-repo');
+    fs.symlinkSync(repoDir, symRepo);
+    assert.throws(
+      () => runGateScan({ repo: symRepo, pureNode: true }, { cwd: repoDir }),
+      /Refusing symlink/
+    );
+
+    // Symlinked --out file and symlinked --out ancestor fail closed
+    const symOut = path.join(repoDir, 'out-link.json');
+    fs.symlinkSync(path.join(outsideDir, 'escape.json'), symOut);
+    assert.throws(
+      () => validateOutPath(repoDir, 'gate-scan', symOut),
+      /Refusing symlink/
+    );
+    fs.unlinkSync(symOut);
+
+    const symOutDir = path.join(repoDir, 'out-dir-link');
+    fs.symlinkSync(outsideDir, symOutDir);
+    assert.throws(
+      () => validateOutPath(repoDir, 'gate-scan', 'out-dir-link/report.json'),
+      /Refusing symlink/
+    );
+    fs.unlinkSync(symOutDir);
+
+    // 2. Path traversal and unsafe characters on --scope and --out fail closed
+    for (const badScope of ['../outside', 'src/../../outside', '/etc/passwd', 'src\\ok.js', 'src/ok.js\0x', 'src/\u202Eok.js']) {
+      assert.throws(
+        () => validateScopePath(repoDir, badScope),
+        /Invalid --scope/,
+        `must reject hostile --scope: ${JSON.stringify(badScope)}`
+      );
+    }
+    assert.throws(
+      () => validateOutPath(repoDir, 'gate-scan', '../escape.json'),
+      /Refusing relative --out outside repo root/
+    );
+    assert.throws(
+      () => validateOutPath(repoDir, 'gate-scan', '/etc/nb-gate-escape.json'),
+      /Refusing --out outside repo root or temp directory/
+    );
+
+    // CLI returns exit 1 with error JSON on path traversal
+    const cliBadScope = spawnSync(
+      process.execPath,
+      [GATE_SCAN_PATH, '--repo', repoDir, '--scope', '../outside', '--json'],
+      { cwd: repoDir, encoding: 'utf8', timeout: 15000 }
+    );
+    assert.strictEqual(cliBadScope.status, 1);
+    assert.strictEqual(JSON.parse(cliBadScope.stdout).status, 'error');
+
+    // 3. Strict <= 8192 byte JSON stdout cap with full overflow written to --out and .local/neckbeard-gate-scan/
+    const manyHits = Array.from({ length: 100 }, (_, i) => (
+      `function sink_${i}(el, input) { el.innerHTML = input + "${'a'.repeat(40)}_${i}"; }\n`
+    )).join('');
+    fs.writeFileSync(path.join(repoDir, 'src', 'many.js'), manyHits, 'utf8');
+
+    const outRel = 'reports/gate-full.json';
+    const cliBig = spawnSync(
+      process.execPath,
+      [GATE_SCAN_PATH, '--repo', repoDir, '--pure-node', '--out', outRel, '--json'],
+      { cwd: repoDir, encoding: 'utf8', timeout: 15000 }
+    );
+    assert.strictEqual(cliBig.status, 0, `expected exit 0, stderr=${cliBig.stderr}`);
+    const stdoutBytes = Buffer.byteLength(cliBig.stdout, 'utf8');
+    assert.ok(stdoutBytes <= MAX_STDOUT_BYTES, `CLI stdout must be <= ${MAX_STDOUT_BYTES}B, got ${stdoutBytes}B`);
+
+    const compact = JSON.parse(cliBig.stdout);
+    assert.strictEqual(compact.truncated, true);
+    assert.ok(compact.originalBytes > MAX_STDOUT_BYTES);
+    assert.strictEqual(compact.findingsTotal, 100);
+    assert.ok(compact.findingsShown > 0 && compact.findingsShown < 100);
+    assert.strictEqual(compact.fullReport, outRel);
+
+    const diskFull = JSON.parse(fs.readFileSync(path.join(repoDir, outRel), 'utf8'));
+    assert.strictEqual(diskFull.findings.length, 100);
+
+    // Variant search CLI also caps stdout <= 8192 bytes and writes overflow to .local/neckbeard-gate-scan/
+    const cliVarBig = spawnSync(
+      process.execPath,
+      [GATE_SCAN_PATH, '--repo', repoDir, '--pure-node', '--variant', 'el.innerHTML =', '--lang', 'js', '--json'],
+      { cwd: repoDir, encoding: 'utf8', timeout: 15000 }
+    );
+    assert.strictEqual(cliVarBig.status, 0);
+    assert.ok(Buffer.byteLength(cliVarBig.stdout, 'utf8') <= MAX_STDOUT_BYTES);
+    const varCompact = JSON.parse(cliVarBig.stdout);
+    assert.strictEqual(varCompact.truncated, true);
+    assert.strictEqual(varCompact.matchesTotal, 100);
+    assert.ok(varCompact.fullReport.startsWith('.local/neckbeard-gate-scan/variant-'));
+    const varDisk = JSON.parse(fs.readFileSync(path.join(repoDir, varCompact.fullReport), 'utf8'));
+    assert.strictEqual(varDisk.matches.length, 100);
+
+    // Direct capCompactJson stress check
+    const capped = capCompactJson(
+      { status: 'ok', mode: 'gate-scan', findings: Array.from({ length: 300 }, (_, i) => ({ ruleId: 'r', file: `f_${i}.js`, line: i + 1, snippet: 'x'.repeat(60) })) },
+      MAX_STDOUT_BYTES
+    );
+    assert.ok(Buffer.byteLength(capped, 'utf8') <= MAX_STDOUT_BYTES);
+    assert.strictEqual(JSON.parse(capped).truncated, true);
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});

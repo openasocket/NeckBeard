@@ -90,6 +90,7 @@ const SYNC_ITEMS = [
   'plugin.json',
   'gemini-extension.json',
   'lib',
+  'engine',
   '.crew',
   '.claude-plugin',
   '.cursor-plugin',

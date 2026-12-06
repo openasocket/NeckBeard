@@ -28,6 +28,7 @@
     "agents/",
     "assets/*.svg",
     "docs/",
+    "engine/",
     "hooks/",
     "lib/",
     "pi-extension/",
@@ -42,6 +43,13 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "sync": "node scripts/install-all.js",
-    "install:all": "node scripts/install-all.js"
+    "install:all": "node scripts/install-all.js",
+    "install:tools": "node scripts/install-tools.js",
+    "check:tools": "node scripts/install-tools.js --check",
+    "tools:doctor": "node engine/foundry-bridge.js --doctor",
+    "bench": "node engine/perf-bench.js",
+    "audit:cve": "node engine/sarif-osv.js --cve",
+    "audit:debt": "node engine/risk-diff.js --debt",
+    "gate:scan": "node engine/gate-scan.js"
   }
 }

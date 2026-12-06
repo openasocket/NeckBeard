@@ -18,7 +18,7 @@ Related documentation: [`README.md`](../README.md) · [`INSTALL.md`](../INSTALL.
 | [`engine/risk-diff.js`](../engine/risk-diff.js) | `npm run audit:debt` | Deterministic `/neckbeard-debt` deferral scanner and `/neckbeard-review` boundary-diff + `INV-LLM-06` scope gate | `.local/neckbeard-risk-diff/` |
 | [`engine/sarif-osv.js`](../engine/sarif-osv.js) | `npm run audit:cve` | TinFoil SARIF v2.1.0 remediation bridge and offline SHA-256-verified OSV/RustSec + CISA KEV/EPSS CVE checker | `.local/neckbeard-sarif/` |
 | [`engine/foundry-bridge.js`](../engine/foundry-bridge.js) | `npm run tools:doctor` | Crew Foundry allowlist bridge (`ast-grep`/`sg`, `hyperfine`, `oha`, `shellcheck`, `gitleaks`, `semgrep`) + local fallback | `.local/neckbeard-foundry/` |
-| [`engine/gate-scan.js`](../engine/gate-scan.js) | `npm run gate:scan` | Structural `Safe` / `Fast@Load` static scanner & repo-wide `--variant` search (`ast-grep`/`shellcheck` or pure-Node fallback) | Explicit `--out <path>` |
+| [`engine/gate-scan.js`](../engine/gate-scan.js) | `npm run gate:scan` | Structural `Safe` / `Fast@Load` static scanner & repo-wide `--variant` search (`ast-grep`/`shellcheck` or pure-Node fallback) | `.local/neckbeard-gate-scan/<mode>-<ts>.json` |
 | [`engine/mcp-adapter.js`](../engine/mcp-adapter.js) | — | Optional read-only MCP templates (`github`, `linear`, `sentry`, `prometheus`), `INV-16` validator, payload fencer & safe CDP argv helper | Explicit `--out <path>` |
 | [`scripts/install-tools.js`](../scripts/install-tools.js) | `npm run install:tools` / `npm run check:tools` | Opt-in macOS/Linux/Windows local CLI installer (`12` tools across `bench`, `lint`, `rust`, `profile`) | — |
 
@@ -36,7 +36,7 @@ Deterministic local benchmarking for the **`Fast@Load`** gate and [`/neckbeard-g
 ### Baselines in `.neckbeard.json`, Raw Profiles in `.local/`, and Output Cap
 - **`.neckbeard.json` `benchmarks` schema (`--record`):** Saves only sanitized numeric metrics (`p50Ms`, `p95Ms`, `p99Ms`, `meanMs`, `maxRssMb`, `rps`, `samples`), `tool` (`hyperfine|oha|k6`), ISO-8601 `recordedAt`, and short/full git `commit` under `benchmarks.<target>` (target slug `^[a-z0-9][a-z0-9._-]{0,63}$`, max `64` entries). Every write passes `sanitizeBenchmarks` and `checkNeckbeardJson` censorship so URLs, local paths, hostnames, and secrets can never be persisted.
 - **Regression comparison (`--compare`):** Compares measured `p50Ms`, `p95Ms`, `p99Ms`, `meanMs`, `maxRssMb`, and `rps` against the saved `.neckbeard.json` baseline using `--threshold-pct <num>` (default `15%`), exiting `1` if a baseline is missing or regresses past threshold.
-- **Raw artifacts & stdout cap:** Full raw tool JSON payloads (`<= 8 MiB`) are written atomically with `O_NOFOLLOW` to `.local/neckbeard-bench/<target>-<ts>.json` (or `--out <path>`, symlink-rejected). Stdout is strictly capped at **`<= 8 KiB`** compact JSON.
+- **Raw artifacts & stdout cap:** Full raw tool JSON payloads (`<= 32 MiB`, subprocess stdout bounded at `<= 16 MiB`) are written atomically with `O_NOFOLLOW` to `.local/neckbeard-bench/<target>-<ts>.json` (or `--out <path>`, symlink-rejected). Stdout is strictly capped at **`<= 8 KiB`** compact JSON.
 - **Network & enclave boundary:** Loopback URLs only (`127.0.0.1`, `localhost`, `::1`) by default. `--allow-remote` permits non-loopback URLs outside enclave mode, and is **hard-refused** whenever `--enclave` or `CREW_ENCLAVE=1` is set.
 - **Exit codes:** `0` = pass/ok, `1` = validation/execution/regression error, `2` = tool missing on `PATH` (never auto-installed).
 
@@ -92,7 +92,7 @@ Enclave-safe remediation bridge and offline dependency vulnerability checker for
 - Parses local lockfiles (`package-lock.json`, `Cargo.lock`, `requirements.txt`, bounded `<= 4 MiB` each, symlink-rejected) and matches installed versions strictly offline against `$CREW_CONFIG_DIR/datasets/`:
   - `$CREW_CONFIG_DIR/datasets/osv-rustsec/` — OSV / RustSec / GHSA advisories (`crew datasets sync --dataset osv-rustsec`)
   - `$CREW_CONFIG_DIR/datasets/cisa-kev-epss/` — CISA KEV catalog & EPSS scores (`crew datasets sync --dataset cisa-kev-epss`)
-- **SHA-256 manifest verification:** Supports `current.json` snapshot pointers and `manifest.json` file lists with pinned SHA-256 digests (`<= 64 MiB` per file, bounded total bytes, strict dataset-directory containment and symlink rejection). Any digest mismatch, path escape, or symlink fails closed (exit `1`).
+- **SHA-256 manifest verification:** Supports `current.json` snapshot pointers and `manifest.json` file lists with pinned SHA-256 digests (`<= 32 MiB` per file, `<= 64 MiB` total, `<= 256` files, strict dataset-directory containment and symlink rejection). Any digest mismatch, path escape, or symlink fails closed (exit `1`).
 - **Graceful unsynced fallback:** If datasets are not yet synced locally, exits `0` with `dataset-not-synced` status and prints the exact offline sync hint (`crew datasets sync --dataset osv-rustsec` / `cisa-kev-epss`) without attempting any network fetch.
 - **Gate flags:** `--fail-on-must-fix` (exit `1` on any Must-fix finding) and `--fail-on-kev` (exit `1` on any CISA KEV hit).
 
@@ -128,7 +128,7 @@ Deterministic structural **`Safe` / `Fast@Load`** rule scanner and repo-wide **`
   - `Safe` (`must-fix`): `safe-dom-html-sink` (`js, ts`), `safe-shell-spawn` (`js, ts, py`), `safe-tls-disabled` (`js, ts, py, go, rs`), `safe-sql-interpolation` (`js, ts, py, go, rs`), `safe-shell-injection` (`sh`).
   - `Fast@Load` (`should-fix`): `fast-unbounded-sql` (`js, ts, py, go, rs, sql`), `fast-await-in-loop` (`js, ts, py, rs`).
 - **Exhaustive variant search (`--variant <pattern>`):** Searches the repository (or repo-relative `--scope <rel-path>`, symlink-rejected) for literal or `$VAR` / `$$$` structural patterns.
-- **Bounds & flags:** Default cap `--max-files 20000`, `--fail-on-findings` (exit `1` on hits), `<= 8 KiB` compact JSON stdout (`--out <path>` writes full untruncated JSON atomically with `O_NOFOLLOW`).
+- **Bounds & flags:** Default cap `--max-files 20000`, `--fail-on-findings` (exit `1` on hits), `<= 8 KiB` compact JSON stdout (overflow automatically spills atomically with `O_NOFOLLOW` to `.local/neckbeard-gate-scan/<mode>-<ts>.json`, or `--out <path>` writes full untruncated JSON).
 
 ```bash
 node engine/gate-scan.js --scope lib --gate all --json

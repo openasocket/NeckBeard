@@ -29,4 +29,4 @@ Present the summary clearly with:
 
 ## On-Demand Performance Baselines (Optional)
 
-- Record or compare `p50`/`p95`/`p99` latency and RSS baselines in `.neckbeard.json` via `node <neckbeard-root>/engine/perf-bench.js --record` / `--compare` (raw profiles stay in `.local/neckbeard-bench/`).
+- Record or compare `p50`/`p95`/`p99` latency and RSS baselines in `.neckbeard.json` via `node <neckbeard-root>/engine/perf-bench.js --tool <hyperfine|oha|k6> --target <slug> --record` / `--compare` (raw profiles stay in `.local/neckbeard-bench/`).

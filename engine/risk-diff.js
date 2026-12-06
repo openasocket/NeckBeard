@@ -76,7 +76,7 @@ const EXTRA_SCRUBBED_ENV_UPPER = new Set([
   'ZDOTDIR',
   'IFS',
 ]);
-const SCRUBBED_ENV_PREFIX_RE = /^GIT_/i;
+const SCRUBBED_ENV_PREFIX_RE = /^(?:GIT_|BASH_FUNC_)/i;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const CUSTOM_MARKER_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;

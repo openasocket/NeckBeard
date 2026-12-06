@@ -595,8 +595,8 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
     'rules/neckbeard.mdc',
     '.github/copilot-instructions.md',
   ];
-  const strictLocalHomeRe = /\/(?:Users|home)\/|[A-Za-z]:\\Users\\/i;
-  const concreteUserPathRe = /\/(?:Users|home)\/[A-Za-z0-9._-]+\/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\/i;
+  const strictLocalHomeRe = /\/(?:Users|home)\/|[A-Za-z]:\\{1,2}Users\\{1,2}/i;
+  const concreteUserPathRe = /\/(?:Users|home)\/[A-Za-z0-9._-]+\/|[A-Za-z]:\\{1,2}Users\\{1,2}[A-Za-z0-9._-]+\\{1,2}/i;
 
   for (const rel of instructionFiles) {
     const text = readText(rel);
@@ -613,6 +613,10 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
   assert.ok(eagerBloatPatterns.some((re) => re.test(hostileEagerBloat)), 'bloat detector must catch eager guide snippets');
   assert.ok(strictLocalHomeRe.test(hostileLocalPath), 'strict path detector must catch local home paths');
   assert.ok(concreteUserPathRe.test(hostileLocalPath), 'concrete path detector must catch local user paths');
+  assert.ok(
+    concreteUserPathRe.test('const p = "C:\\\\Users\\\\alice\\\\project";'),
+    'concrete path detector must catch JS double-escaped Windows user paths'
+  );
 
   // Verify all tracked non-test, non-binary committed files have zero hardcoded local user paths
   const tracked = execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' })

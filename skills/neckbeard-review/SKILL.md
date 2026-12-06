@@ -28,7 +28,7 @@ Review a change against the gates in `skills/neckbeard/SKILL.md` without restati
 ## On-Demand Local Engines (Optional)
 
 - **Boundary diff & `INV-LLM-06` scope:** run `node <neckbeard-root>/engine/risk-diff.js --boundary-diff` (with `--out-of-scope <csv>` when checking `filesOutOfScope`) to flag unreviewed `+new` trust-boundary expansion and scope drift.
-- **Performance regression gate (`Fast@Load`):** run `node <neckbeard-root>/engine/perf-bench.js --compare` to check latency and memory regressions against `.neckbeard.json` baselines.
+- **Performance regression gate (`Fast@Load`):** run `node <neckbeard-root>/engine/perf-bench.js --tool <hyperfine|oha|k6> --target <slug> --compare` to check latency and memory regressions against `.neckbeard.json` baselines.
 - **Exhaustive variant search:** run `node <neckbeard-root>/engine/gate-scan.js --variant <pattern>` to locate every repo-wide copy of a confirmed pattern.
 
 ## Output

@@ -388,9 +388,10 @@ test('hostile security checks: rejects symlinked repo/output/store paths, scrubs
       GIT_CONFIG_PARAMETERS: "'core.fsmonitor=evil'",
       GIT_DIR: '/tmp/other-repo/.git',
       GIT_WORK_TREE: '/tmp/other-repo',
+      'BASH_FUNC_evil%%': '() { id; }',
     };
     const cleanEnv = scrubChildEnv(hostileEnv);
-    for (const key of [...SCRUBBED_ENV_KEYS, 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_DIR', 'GIT_WORK_TREE']) {
+    for (const key of [...SCRUBBED_ENV_KEYS, 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_DIR', 'GIT_WORK_TREE', 'BASH_FUNC_evil%%']) {
       assert.strictEqual(cleanEnv[key], undefined, `scrubChildEnv must drop ${key}`);
     }
     assert.strictEqual(cleanEnv.PATH, '/usr/bin:/bin');

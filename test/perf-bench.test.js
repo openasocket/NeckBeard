@@ -571,6 +571,7 @@ test('hostile security checks: URL/enclave rules, symlink escapes, shell metacha
       PROMPT_COMMAND: 'id',
       GIT_SSH_COMMAND: 'sh -c evil',
       GIT_EXEC_PATH: '/tmp/evil-git',
+      'BASH_FUNC_evil%%': '() { id; }',
       BAD_NULL: 'abc\0def',
     };
     const cleaned = scrubChildEnv(hostileEnv);
@@ -578,6 +579,7 @@ test('hostile security checks: URL/enclave rules, symlink escapes, shell metacha
       assert.strictEqual(cleaned[k], undefined, `scrubChildEnv must drop ${k}`);
       assert.strictEqual(cleaned[k.toLowerCase()], undefined, `scrubChildEnv must drop ${k.toLowerCase()}`);
     }
+    assert.strictEqual(cleaned['BASH_FUNC_evil%%'], undefined, 'scrubChildEnv must drop BASH_FUNC_* exported bash functions');
     assert.strictEqual(cleaned.BAD_NULL, undefined, 'scrubChildEnv must drop values containing null bytes');
     assert.strictEqual(cleaned.PATH, '/usr/bin:/bin');
     assert.strictEqual(cleaned.HOME, '/tmp/safe-home');
@@ -602,7 +604,7 @@ test('hostile security checks: URL/enclave rules, symlink escapes, shell metacha
     );
     assert.strictEqual(scrubRun.exitCode, 0);
     assert.strictEqual(capturedOpts.shell, false);
-    for (const k of ['NODE_OPTIONS', 'LD_PRELOAD', 'ld_preload', 'DYLD_INSERT_LIBRARIES', 'BASH_ENV', 'GIT_SSH_COMMAND']) {
+    for (const k of ['NODE_OPTIONS', 'LD_PRELOAD', 'ld_preload', 'DYLD_INSERT_LIBRARIES', 'BASH_ENV', 'GIT_SSH_COMMAND', 'BASH_FUNC_evil%%']) {
       assert.strictEqual(capturedOpts.env[k], undefined, `spawn env must not contain ${k}`);
     }
 

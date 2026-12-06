@@ -179,7 +179,7 @@ No configuration file is required. Optional environment variables and user confi
 | `NECKBEARD_SURFACE_CHARS` | `1500` | Character budget for the optional `hooks/surface.js` regex attack-surface map. |
 | `NECKBEARD_MAP_CHARS` | `1200` | Character budget for `formatProjectContext` (load target, trust-boundary map, architecture map, drift, and Crew peers summary). |
 | `NECKBEARD_MAP_MAX_AGE_HOURS` | `24` | Hours before `ensureFreshBoundaryMap` refreshes a persisted `.neckbeard.json` boundary/architecture map. |
-| `NECKBEARD_UNCAPPED` | unset (`0`) | Set to `1` / `true` / `yes` to lift the `20,000`-file scan cap in `hooks/surface.js` and `hooks/band-import.js`. |
+| `NECKBEARD_UNCAPPED` | unset (`0`) | Set to `1` / `true` / `yes` to lift the `20,000`-file scan cap in `hooks/surface.js`, `hooks/audit-plan.js`, `hooks/band-import.js`, and `engine/risk-diff.js`. |
 | `NECKBEARD_SUBAGENTS=0` | `1` (on) | Disables injecting context into subagents on `SubagentStart`. |
 | `NECKBEARD_GUARD=0` | `1` (on) | Disables the `PreToolUse` fail-closed guard. |
 | `CREW_ENABLED=1` | unset (`0`) | Enables lazy relevance-gated Crew Universe mode immediately on `SessionStart`. |

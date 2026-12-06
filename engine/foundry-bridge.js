@@ -2098,7 +2098,7 @@ function formatHelp() {
     `Allowlisted tools (strict static allowlist): ${ALLOWED_TOOL_IDS.join(', ')} (alias: sg -> ast-grep)`,
     '',
     'Options:',
-    '  --doctor                 Report crew, allowlisted CLI availability, and osv-rustsec dataset state',
+    '  --doctor                 Report crew, allowlisted CLI availability, and osv-rustsec / cisa-kev-epss dataset state',
     '  --tool <name>            Allowlisted tool to execute',
     '  --args <json-array>      Tool arguments as JSON array (alternative to -- <args...>)',
     '  --local-only             Bypass crew Foundry delegation and invoke local PATH binary directly',

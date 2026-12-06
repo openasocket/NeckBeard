@@ -43,6 +43,7 @@ function validateSkillFrontmatter(raw, label) {
 
   let descIdx = -1;
   let descRawVal = null;
+  let disableModelInvocationCount = 0;
   let disableModelInvocation = false;
 
   for (let i = 0; i < fmLines.length; i += 1) {
@@ -53,8 +54,15 @@ function validateSkillFrontmatter(raw, label) {
       descIdx = i;
       descRawVal = descMatch[1].trim();
     }
-    if (/^disable-model-invocation:\s*true\s*$/.test(line)) {
-      disableModelInvocation = true;
+    const disableMatch = line.match(/^disable-model-invocation:\s*(.*)$/);
+    if (disableMatch) {
+      disableModelInvocationCount += 1;
+      assert.strictEqual(
+        disableModelInvocationCount,
+        1,
+        `${label} must declare only one disable-model-invocation key`
+      );
+      disableModelInvocation = disableMatch[1].trim() === 'true';
     }
   }
 
@@ -366,7 +374,7 @@ function scanToolingSourceHygiene(source, label) {
   }
   if (
     /(?:^|[^A-Za-z0-9_])\/(?:Users|home)\/[A-Za-z0-9._-]+\//.test(text) ||
-    /[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\/i.test(text)
+    /[A-Za-z]:\\{1,2}Users\\{1,2}[A-Za-z0-9._-]+\\{1,2}/i.test(text)
   ) {
     violations.push(`${label} must not contain hardcoded local home directory paths`);
   }
@@ -439,11 +447,24 @@ function makeCleanStandbyEnv(extra = {}) {
     'CREW_SOLO_PERSONA',
     'CREW_ENABLED',
     'CREW_EAGER_LOAD',
+    'CREW_HARNESS',
     'NECKBEARD_LEVEL',
     'NECKBEARD_AUTO_ACTIVATE',
     'NECKBEARD_GUARD',
     'NECKBEARD_SUBAGENTS',
     'NECKBEARD_SURFACE',
+    'XDG_CONFIG_HOME',
+    'CLAUDE_CONFIG_DIR',
+    'CLAUDECODE',
+    'CLAUDE_PLUGIN_ROOT',
+    'CODEX_HOME',
+    'COPILOT_HOME',
+    'CURSOR_CONFIG_DIR',
+    'ANTIGRAVITY_CLI',
+    'GEMINI_CLI',
+    'OPENCODE_CONFIG_DIR',
+    'PI_CONFIG_DIR',
+    'GROK_HOME',
   ]) {
     delete env[key];
   }
@@ -510,6 +531,14 @@ test('1. every skills/*/SKILL.md has single-line description <= 140 UTF-8 bytes,
   assert.throws(
     () => validateSkillFrontmatter('---\nname: x\ndescription: "ok"\ndisable-model-invocation: false\n---\n', 'hostile-auto-invoke'),
     /disable-model-invocation: true/
+  );
+  assert.throws(
+    () =>
+      validateSkillFrontmatter(
+        '---\nname: x\ndescription: "ok"\ndisable-model-invocation: true\ndisable-model-invocation: false\n---\n',
+        'hostile-dup-disable-model-invocation'
+      ),
+    /only one disable-model-invocation key/
   );
   assert.throws(
     () => validateOpenAiYaml('policy:\n  allow_implicit_invocation: true\n', 'hostile-openai-yaml'),
@@ -688,6 +717,10 @@ test('4. tool installer & engine hygiene: zero shell: true, zero curl|sh / wget|
   assert.ok(
     scanToolingSourceHygiene(`const dir = "${'/' + 'Users'}/alice/project";`, 'hostile-home-path').length > 0,
     'hygiene scanner must catch hardcoded local home paths'
+  );
+  assert.ok(
+    scanToolingSourceHygiene('const dir = "C:\\\\Users\\\\alice\\\\project";', 'hostile-win-js-home-path').length > 0,
+    'hygiene scanner must catch JS double-escaped Windows local home paths'
   );
   assert.ok(
     scanToolingSourceHygiene("const args = ['--headless=new', '--remote-debugging-port=9222'];", 'hostile-cdp').length === 2,

@@ -86,7 +86,7 @@ function scrubGitEnv(env = process.env) {
     if (typeof key !== 'string' || !key || GIT_ENV_CONTROL_RE.test(key)) continue;
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const upper = key.toUpperCase();
-    if (GIT_SCRUBBED_ENV_UPPER.has(upper) || upper.startsWith('GIT_')) continue;
+    if (GIT_SCRUBBED_ENV_UPPER.has(upper) || upper.startsWith('GIT_') || upper.startsWith('BASH_FUNC_')) continue;
     if (val === undefined || val === null) continue;
     const strVal = String(val);
     if (strVal.includes('\0')) continue;

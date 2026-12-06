@@ -17,7 +17,7 @@ NeckBeard/
 ├── SPEC.md                            # This engineering specification
 ├── README.md                          # Product documentation, gates, badges, brand assets, install guide
 ├── INSTALL.md                         # Per-harness installation guide & env var reference
-├── LICENSE                            # MIT license
+├── LICENSE                            # GNU AGPL-3.0-only license
 ├── package.json                       # Zero-dependency Node >= 18 package ("name": "neckbeard", strict files allowlist)
 ├── plugin.json                        # Antigravity CLI root manifest
 ├── gemini-extension.json              # Gemini CLI extension manifest

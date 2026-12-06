@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Crew Foundry FD-pinned CLI allowlist bridge for NeckBeard (`engine/foundry-bridge.js`).
+// Crew Foundry verified-executable CLI allowlist bridge for NeckBeard (`engine/foundry-bridge.js`).
 // Zero third-party dependencies. Strict static 6-tool allowlist:
 //   ast-grep (alias: sg), hyperfine, oha, shellcheck, gitleaks, semgrep.
 // Security invariants:
@@ -151,8 +151,34 @@ const FORBIDDEN_SHELLS_AND_INTERPRETERS = new Set([
   'env',
   'sudo',
   'su',
+  'doas',
+  'sg',
   'exec',
   'eval',
+  'xargs',
+  'osascript',
+]);
+
+const ENCLAVE_FORBIDDEN_NET_BINS = new Set([
+  'curl',
+  'wget',
+  'nc',
+  'ncat',
+  'netcat',
+  'socat',
+  'ssh',
+  'scp',
+  'sftp',
+  'rsync',
+  'ftp',
+  'telnet',
+  'dig',
+  'nslookup',
+  'host',
+  'ping',
+  'http',
+  'xh',
+  'oha',
 ]);
 
 const SCRUBBED_ENV_KEYS = Object.freeze([
@@ -168,34 +194,35 @@ const SCRUBBED_ENV_KEYS = Object.freeze([
   'GIT_EXEC_PATH',
 ]);
 
-const EXTRA_SCRUBBED_ENV_UPPER = new Set([
-  ...SCRUBBED_ENV_KEYS.map((k) => k.toUpperCase()),
-  'NODE_PATH',
-  'LD_AUDIT',
-  'LD_ORIGIN_PATH',
-  'DYLD_FRAMEWORK_PATH',
-  'DYLD_FALLBACK_LIBRARY_PATH',
-  'DYLD_FORCE_FLAT_NAMESPACE',
-  'ZDOTDIR',
-  'IFS',
-  'PYTHONSTARTUP',
-  'PYTHONPATH',
-  'RUBYOPT',
-  'PERL5OPT',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'ALL_PROXY',
-  'NO_PROXY',
+const ALLOWED_CHILD_ENV_UPPER = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LANGUAGE',
+  'TZ',
+  'TERM',
+  'COLORTERM',
+  'NO_COLOR',
+  'CLICOLOR',
+  'CREW_CONFIG_DIR',
+  'CREW_ENCLAVE',
+  'CREW_TMP_DIR',
+  'SYSTEMROOT',
+  'WINDIR',
+  'PATHEXT',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
 ]);
 
-const ENCLAVE_EXTRA_SCRUBBED_UPPER = new Set([
-  'SEMGREP_APP_TOKEN',
-  'SEMGREP_API_URL',
-  'SEMGREP_URL',
-  'SEMGREP_SETTINGS_FILE',
-]);
-
-const SCRUBBED_ENV_PREFIX_RE = /^GIT_/i;
+const ALLOWED_CHILD_ENV_PREFIX_RE = /^(?:LC_|XDG_)/i;
+const SCRUBBED_ENV_PREFIX_RE = /^(?:GIT_|LD_|DYLD_|BASH_FUNC_|SEMGREP_|GITLEAKS_|SHELLCHECK_|PYTHON|RUBY|PERL|NODE_|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|FTP_PROXY|SOCKS_PROXY)/i;
+const SECRET_ENV_NAME_RE = /(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH|COOKIE|AWS_)/i;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
@@ -203,7 +230,7 @@ const BIDI_CONTROL_RE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
 const HYPERFINE_SHELL_META_RE = /[;&|`$<>()\\'"*?~!]/;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const SEMGREP_REMOTE_CONFIG_RE = /^(?:https?|ftp|s3|gs|ssh|git):\/\//i;
-const SEMGREP_REGISTRY_CONFIG_RE = /^(?:auto|[prs]\/.+)$/i;
+const SEMGREP_REGISTRY_CONFIG_RE = /^(?:auto|policy|r2c[-a-z0-9_]*|[prsc]\/.+)$/i;
 
 function truncateUtf8(str, maxBytes) {
   const s = String(str || '');
@@ -283,8 +310,9 @@ function scrubChildEnv(env = process.env, options = {}) {
     if (typeof key !== 'string' || !key || CONTROL_CHAR_RE.test(key)) continue;
     if (FORBIDDEN_KEYS.has(key)) continue;
     const upper = key.toUpperCase();
-    if (EXTRA_SCRUBBED_ENV_UPPER.has(upper) || SCRUBBED_ENV_PREFIX_RE.test(key)) continue;
-    if (enclave && ENCLAVE_EXTRA_SCRUBBED_UPPER.has(upper)) continue;
+    // Strict minimal allowlist + explicit secret and tool-control scrubbing.
+    if (SCRUBBED_ENV_PREFIX_RE.test(key) || SECRET_ENV_NAME_RE.test(key)) continue;
+    if (!ALLOWED_CHILD_ENV_UPPER.has(upper) && !ALLOWED_CHILD_ENV_PREFIX_RE.test(key)) continue;
     if (val === undefined || val === null) continue;
     const strVal = String(val);
     if (strVal.includes('\0')) continue;
@@ -326,23 +354,21 @@ function resolveAllowedTool(rawToolName) {
 
   const lowered = rawToolName.toLowerCase();
   const baseNoExt = lowered.replace(/\.(?:exe|cmd|bat|com|sh|ps1)$/i, '');
-  if (FORBIDDEN_SHELLS_AND_INTERPRETERS.has(lowered) || FORBIDDEN_SHELLS_AND_INTERPRETERS.has(baseNoExt)) {
-    throw new Error(
-      `Refusing shell or interpreter binary "${rawToolName}": only allowlisted Foundry tools (${ALLOWED_TOOL_IDS.join(', ')}) are permitted`
-    );
-  }
-
   const canonical = TOOL_ALIAS_MAP.get(rawToolName);
   if (!canonical) {
+    if (FORBIDDEN_SHELLS_AND_INTERPRETERS.has(lowered) || FORBIDDEN_SHELLS_AND_INTERPRETERS.has(baseNoExt)) {
+      throw new Error(
+        `Refusing shell or interpreter binary "${rawToolName}": only allowlisted Foundry tools (${ALLOWED_TOOL_IDS.join(', ')}) are permitted`
+      );
+    }
     throw new Error(
       `Refusing unlisted binary "${rawToolName}": allowed tools are ${ALLOWED_TOOL_IDS.join(', ')}`
     );
   }
 
   const spec = ALLOWED_TOOL_SPECS[canonical];
-  const preferredBinaries = rawToolName === 'sg'
-    ? ['sg', 'ast-grep']
-    : [...spec.binaries];
+  // Always prefer `ast-grep` over `sg` to avoid Linux shadow-utils `/usr/bin/sg` collision.
+  const preferredBinaries = [...spec.binaries];
 
   return {
     requested: rawToolName,
@@ -459,6 +485,35 @@ function validateOutPath(repoRoot, toolSlug, explicitOut, nowDate = new Date(), 
   };
 }
 
+function normalizeHostForCheck(rawHostname) {
+  const lowered = String(rawHostname || '').toLowerCase();
+  const unbracketed = lowered.startsWith('[') && lowered.endsWith(']')
+    ? lowered.slice(1, -1)
+    : lowered;
+  return unbracketed.replace(/\.+$/, '');
+}
+
+function isLinkLocalOrMetadataHost(host) {
+  if (!host) return true;
+  if (
+    /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    host === '100.100.100.200' ||
+    host === '::' ||
+    /^fe[89ab][0-9a-f]:/i.test(host) ||
+    /^::ffff:(?:169\.254\.|a9fe:|0\.|0:0)/i.test(host) ||
+    /^::(?:169\.254\.|a9fe:)/i.test(host) ||
+    /^64:ff9b::(?:169\.254\.|a9fe:)/i.test(host) ||
+    host === 'fd00:ec2::254' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    host === 'instance-data'
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function validateOhaUrl(rawUrl, options = {}) {
   const allowRemote = Boolean(options && options.allowRemote);
   const enclave = Boolean(options && options.enclave);
@@ -487,20 +542,12 @@ function validateOhaUrl(rawUrl, options = {}) {
     throw new Error('Refusing oha URL with embedded credentials');
   }
 
-  const rawHost = String(parsed.hostname || '').toLowerCase();
-  if (!rawHost) {
+  const host = normalizeHostForCheck(parsed.hostname);
+  if (!host) {
     throw new Error('Invalid oha URL: missing hostname');
   }
-  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
   const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-  const isLinkLocalOrMetadata =
-    /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
-    /^fe[89ab][0-9a-f]:/i.test(host) ||
-    /^::ffff:(?:169\.254\.|a9fe:)/i.test(host) ||
-    host === 'fd00:ec2::254' ||
-    host === 'metadata.google.internal';
-
-  if (isLinkLocalOrMetadata) {
+  if (isLinkLocalOrMetadataHost(host)) {
     throw new Error(`Refusing link-local or cloud metadata host "${parsed.hostname}" for oha`);
   }
   if (!isLoopback) {
@@ -521,12 +568,58 @@ function validateOhaUrl(rawUrl, options = {}) {
 
 // --- Per-Binary Safe Argument Guards ---
 
-function splitFlagToken(token) {
-  const eqIdx = token.indexOf('=');
-  if (eqIdx > 0) {
-    return { flag: token.slice(0, eqIdx), inlineValue: token.slice(eqIdx + 1), hasInline: true };
+function parseFlagToken(token) {
+  // Handle single-dash short flags BEFORE `=` splitting so attached values containing `=`
+  // (e.g. `-chttps://evil/?a=1`, `-xhttp://proxy/?a=1`, `-pFOO=1`) cannot bypass short-flag guards.
+  if (token.startsWith('--')) {
+    const eqIdx = token.indexOf('=');
+    if (eqIdx > 2) {
+      return {
+        kind: 'long',
+        flag: token.slice(0, eqIdx),
+        inlineValue: token.slice(eqIdx + 1),
+        hasInline: true,
+        attachedValue: null,
+      };
+    }
+    return {
+      kind: 'long',
+      flag: token,
+      inlineValue: null,
+      hasInline: false,
+      attachedValue: null,
+    };
   }
-  return { flag: token, inlineValue: null, hasInline: false };
+  if (token.length >= 2 && token[0] === '-' && token[1] !== '-') {
+    const shortFlag = token.slice(0, 2);
+    if (token.length === 2) {
+      return {
+        kind: 'short',
+        flag: shortFlag,
+        inlineValue: null,
+        hasInline: false,
+        attachedValue: null,
+      };
+    }
+    const rest = token.slice(2);
+    if (rest[0] === '=') {
+      return {
+        kind: 'short',
+        flag: shortFlag,
+        inlineValue: rest.slice(1),
+        hasInline: true,
+        attachedValue: rest.slice(1),
+      };
+    }
+    return {
+      kind: 'short',
+      flag: shortFlag,
+      inlineValue: rest,
+      hasInline: true,
+      attachedValue: rest,
+    };
+  }
+  return { kind: 'other', flag: token, inlineValue: null, hasInline: false, attachedValue: null };
 }
 
 function validateBaseArgs(toolArgs) {
@@ -575,15 +668,8 @@ function validateSemgrepConfigValue(rawVal, options) {
     if (parsed.username || parsed.password) {
       throw new Error('Refusing semgrep --config URL with embedded credentials');
     }
-    const rawHost = String(parsed.hostname || '').toLowerCase();
-    const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
-    if (
-      /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
-      /^fe[89ab][0-9a-f]:/i.test(host) ||
-      /^::ffff:(?:169\.254\.|a9fe:)/i.test(host) ||
-      host === 'fd00:ec2::254' ||
-      host === 'metadata.google.internal'
-    ) {
+    const host = normalizeHostForCheck(parsed.hostname);
+    if (isLinkLocalOrMetadataHost(host)) {
       throw new Error(`Refusing link-local or cloud metadata host "${parsed.hostname}" in semgrep --config`);
     }
     return;
@@ -594,27 +680,55 @@ function validateSemgrepConfigValue(rawVal, options) {
     }
     return;
   }
-  // Local config file or directory path — enforce containment and symlink checks.
-  validateTargetPath(trimmed, repoRoot, 'semgrep --config path', { env });
+  // Local config file or directory path — enforce containment, symlink checks, and existence in enclave mode.
+  const checked = validateTargetPath(trimmed, repoRoot, 'semgrep --config path', { env });
+  if (enclave) {
+    let st;
+    try {
+      st = fs.lstatSync(checked.resolved);
+    } catch {
+      throw new Error(`Refusing missing local semgrep --config "${trimmed}" in enclave mode (prevents remote registry fallback)`);
+    }
+    if (st.isSymbolicLink() || (!st.isFile() && !st.isDirectory())) {
+      throw new Error(`Refusing invalid local semgrep --config "${trimmed}" in enclave mode`);
+    }
+  }
 }
 
 function validateSemgrepArgs(args, options) {
   const { enclave, repoRoot, env } = options;
-  const FORBIDDEN_ALWAYS = new Set(['--login', '--publish-token', '--upload-findings', '--publish-deployment']);
-  const FORBIDDEN_ENCLAVE = new Set(['--pro', '--pro-languages', '--pro-intrafile', '--supply-chain']);
+  const FORBIDDEN_ALWAYS = new Set([
+    '--login', '--publish-token', '--upload-findings', '--publish-deployment',
+    '--autofix', '-a', '--enable-version-check',
+  ]);
+  const FORBIDDEN_ENCLAVE = new Set(['--pro', '--pro-languages', '--pro-intrafile', '--supply-chain', '--secrets']);
   const CONFIG_FLAGS = new Set(['--config', '-c', '-f', '--rules']);
-  const PATH_VALUE_FLAGS = new Set(['--output', '-o', '--baseline-commit-file', '--exclude-rule-file', '--target-file']);
+  const OUTPUT_PATH_FLAGS = new Set([
+    '--output', '-o', '--sarif-output', '--json-output', '--text-output',
+    '--junit-xml-output', '--gitlab-sast-output', '--gitlab-secrets-output',
+    '--vim-output', '--emacs-output',
+  ]);
+  const PATH_VALUE_FLAGS = new Set(['--baseline-commit-file', '--exclude-rule-file', '--target-file']);
   const NON_PATH_VALUE_FLAGS = new Set([
     '--lang', '-l', '--pattern', '-e', '--severity', '--exclude', '--include', '--exclude-rule',
-    '--jobs', '-j', '--timeout', '--max-target-bytes', '--max-memory', '--metrics', '--sarif-output',
-    '--json-output', '--baseline-commit', '--time',
+    '--jobs', '-j', '--timeout', '--timeout-threshold', '--max-target-bytes', '--max-memory',
+    '--baseline-commit', '--optimizations', '--max-lines-per-finding', '--max-chars-per-line',
   ]);
-  const OUTPUT_PATH_FLAGS = new Set(['--output', '-o', '--sarif-output', '--json-output']);
+  const BOOLEAN_FLAGS = new Set([
+    '--json', '--sarif', '--vim', '--emacs', '--text', '--quiet', '-q', '--verbose', '-v',
+    '--debug', '--no-git-ignore', '--use-git-ignore', '--no-rewrite-rule-ids', '--strict',
+    '--error', '--disable-version-check', '--no-autofix', '--time', '--version', '--help',
+    '-h', '--validate', '--oss-only', '--junit-xml', '--gitlab-sast', '--gitlab-secrets',
+    '--files-with-matches', '--dataflow-traces', '--no-force-color', '--force-color',
+    '--matching-explanations',
+  ]);
   const SUBCOMMANDS = new Set(['scan', 'test', 'validate', 'show']);
-  const FORBIDDEN_SUBCOMMANDS = new Set(['login', 'logout', 'publish', 'ci', 'install-semgrep-pro']);
+  const FORBIDDEN_SUBCOMMANDS = new Set(['login', 'logout', 'publish', 'ci', 'install-semgrep-pro', 'lsp']);
 
   let afterDoubleDash = false;
-  let sawSubcommand = false;
+  let sawFirstPositional = false;
+  let sawLocalConfigOrPattern = false;
+  let isMetaInfoQuery = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i];
@@ -624,19 +738,14 @@ function validateSemgrepArgs(args, options) {
     }
 
     if (!afterDoubleDash && token.startsWith('-')) {
-      const { flag, inlineValue, hasInline } = splitFlagToken(token);
+      const parsedTok = parseFlagToken(token);
+      const { flag, inlineValue, hasInline } = parsedTok;
 
       if (FORBIDDEN_ALWAYS.has(flag)) {
         throw new Error(`Refusing disallowed semgrep flag "${flag}"`);
       }
       if (enclave && FORBIDDEN_ENCLAVE.has(flag)) {
         throw new Error(`Refusing network-dependent semgrep flag "${flag}" in enclave mode`);
-      }
-
-      // Attached short flags like -chttps://... or -fhttps://...
-      if (!hasInline && (token.startsWith('-c') || token.startsWith('-f')) && token.length > 2) {
-        validateSemgrepConfigValue(token.slice(2), options);
-        continue;
       }
 
       if (CONFIG_FLAGS.has(flag)) {
@@ -646,6 +755,7 @@ function validateSemgrepArgs(args, options) {
           i += 1;
         }
         validateSemgrepConfigValue(val, options);
+        sawLocalConfigOrPattern = true;
         continue;
       }
 
@@ -682,27 +792,42 @@ function validateSemgrepArgs(args, options) {
       }
 
       if (NON_PATH_VALUE_FLAGS.has(flag)) {
+        const val = hasInline ? inlineValue : args[i + 1];
         if (!hasInline) {
-          if (args[i + 1] === undefined) throw new Error(`Missing value for semgrep ${flag}`);
+          if (val === undefined) throw new Error(`Missing value for semgrep ${flag}`);
           i += 1;
+        }
+        if (flag === '-e' || flag === '--pattern') {
+          sawLocalConfigOrPattern = true;
         }
         continue;
       }
 
-      continue;
+      if (BOOLEAN_FLAGS.has(flag) && !hasInline) {
+        if (flag === '--version' || flag === '--help' || flag === '-h') {
+          isMetaInfoQuery = true;
+        }
+        continue;
+      }
+
+      throw new Error(`Refusing unrecognized or unsupported semgrep flag "${token}"`);
     }
 
-    if (!afterDoubleDash && !sawSubcommand && i === 0) {
+    if (!afterDoubleDash && !sawFirstPositional) {
+      sawFirstPositional = true;
       if (FORBIDDEN_SUBCOMMANDS.has(token)) {
         throw new Error(`Refusing disallowed semgrep subcommand "${token}"`);
       }
       if (SUBCOMMANDS.has(token)) {
-        sawSubcommand = true;
         continue;
       }
     }
 
     validateTargetPath(token, repoRoot, 'semgrep target path', { env });
+  }
+
+  if (enclave && !sawLocalConfigOrPattern && !isMetaInfoQuery) {
+    throw new Error('Refusing semgrep in enclave mode without an explicit local --config or --pattern (prevents remote auto config)');
   }
 
   const extraEnv = {
@@ -719,19 +844,27 @@ function validateOhaArgs(args, options) {
   }
   const loopbackOnly = enclave || !allowRemote;
 
-  const VALUE_FLAGS = new Set([
-    '-n', '-c', '-q', '-z', '-m', '-H', '-t', '-A', '-T', '-d', '-D', '-a', '-x',
-    '--requests', '--connections', '--qps', '--duration', '--method', '--header',
-    '--timeout', '--accept-header', '--content-type', '--data', '--data-file',
-    '--basic-auth', '--http-version', '--host', '--output-format', '--redirect',
-    '--fps', '--burst-delay', '--burst-rate', '--rand-regex-url', '--max-repeat',
-    '--proxy', '--http-proxy', '--connect-to', '--unix-socket', '--urls-from-file',
-    '--cacert', '--cert', '--key', '--db-url',
-  ]);
+  const ALWAYS_FORBIDDEN_FLAGS = new Set(['--urls-from-file', '--unix-socket']);
   const LOOPBACK_FORBIDDEN_FLAGS = new Set([
-    '--proxy', '-x', '--http-proxy', '--connect-to', '--unix-socket', '--urls-from-file',
+    '--proxy', '-x', '--http-proxy', '--connect-to',
   ]);
-  const PATH_FLAGS = new Set(['-D', '--data-file', '--urls-from-file', '--cacert', '--cert', '--key']);
+  const PROXY_URL_FLAGS = new Set(['--proxy', '-x', '--http-proxy']);
+  const REPO_PATH_FLAGS = new Set(['-D', '--data-file', '--cacert', '--cert', '--key']);
+  const OUTPUT_PATH_FLAGS = new Set(['--db-url']);
+  const VALUE_FLAGS = new Set([
+    '-n', '-c', '-q', '-z', '-m', '-H', '-t', '-A', '-T', '-d', '-a',
+    '--requests', '--connections', '--qps', '--duration', '--method', '--header',
+    '--timeout', '--accept-header', '--content-type', '--data',
+    '--basic-auth', '--http-version', '--host', '--output-format',
+    '--fps', '--burst-delay', '--burst-rate', '--max-repeat',
+    '--connect-to',
+  ]);
+  const BOOLEAN_FLAGS = new Set([
+    '--no-tui', '--ipv4', '--ipv6', '--disable-compression', '--disable-keepalive',
+    '--disable-color', '--insecure', '--http2', '--latency-correction', '--no-pre-lookup',
+    '--rand-regex-url', '--wait-ongoing-requests-after-deadline', '--stats-success-breakdown',
+    '--debug', '--version', '-V', '--help', '-h',
+  ]);
 
   let afterDoubleDash = false;
   let sawUrl = false;
@@ -745,21 +878,24 @@ function validateOhaArgs(args, options) {
     }
 
     if (!afterDoubleDash && token.startsWith('-')) {
-      const { flag, inlineValue, hasInline } = splitFlagToken(token);
+      const { flag, inlineValue, hasInline } = parseFlagToken(token);
 
-      if (!hasInline && token.startsWith('-x') && token.length > 2) {
-        if (loopbackOnly) {
-          throw new Error('Refusing oha flag "-x" in loopback-only/enclave mode');
-        }
-        continue;
-      }
-      if (!hasInline && token.startsWith('-D') && token.length > 2) {
-        validateTargetPath(token.slice(2), repoRoot, 'oha -D', { env });
-        continue;
+      if (ALWAYS_FORBIDDEN_FLAGS.has(flag)) {
+        throw new Error(`Refusing disallowed oha flag "${flag}"`);
       }
 
       if (loopbackOnly && LOOPBACK_FORBIDDEN_FLAGS.has(flag)) {
         throw new Error(`Refusing oha flag "${flag}" in loopback-only/enclave mode`);
+      }
+
+      if (PROXY_URL_FLAGS.has(flag)) {
+        const val = hasInline ? inlineValue : args[i + 1];
+        if (!hasInline) {
+          if (val === undefined) throw new Error(`Missing value for oha ${flag}`);
+          i += 1;
+        }
+        validateOhaUrl(val, { enclave, allowRemote });
+        continue;
       }
 
       if (flag === '--redirect') {
@@ -775,7 +911,17 @@ function validateOhaArgs(args, options) {
         continue;
       }
 
-      if (PATH_FLAGS.has(flag)) {
+      if (OUTPUT_PATH_FLAGS.has(flag)) {
+        const val = hasInline ? inlineValue : args[i + 1];
+        if (!hasInline) {
+          if (val === undefined) throw new Error(`Missing value for oha ${flag}`);
+          i += 1;
+        }
+        validateTargetPath(val, repoRoot, `oha ${flag}`, { allowTemp: true, env });
+        continue;
+      }
+
+      if (REPO_PATH_FLAGS.has(flag)) {
         const val = hasInline ? inlineValue : args[i + 1];
         if (!hasInline) {
           if (val === undefined) throw new Error(`Missing value for oha ${flag}`);
@@ -793,7 +939,11 @@ function validateOhaArgs(args, options) {
         continue;
       }
 
-      continue;
+      if (BOOLEAN_FLAGS.has(flag) && !hasInline) {
+        continue;
+      }
+
+      throw new Error(`Refusing unrecognized or unsupported oha flag "${token}"`);
     }
 
     validateOhaUrl(token, { enclave, allowRemote });
@@ -811,16 +961,24 @@ function validateAstGrepArgs(args, options) {
   const { repoRoot, env } = options;
   const ALLOWED_SUBCOMMANDS = new Set(['run', 'scan', 'test']);
   const FORBIDDEN_SUBCOMMANDS = new Set(['lsp', 'new', 'completions']);
-  const FORBIDDEN_FLAGS = new Set(['-i', '--interactive', '-U', '--update-all']);
+  const FORBIDDEN_FLAGS = new Set(['-i', '--interactive', '-U', '--update-all', '--follow']);
   const NON_PATH_VALUE_FLAGS = new Set([
     '-p', '--pattern', '-l', '--lang', '--selector', '--strictness', '--inline-rules',
     '--globs', '--color', '-A', '--after', '-B', '--before', '-C', '--context',
-    '-j', '--threads', '--heading', '--format', '--filter', '--error', '--warning',
-    '--info', '--hint', '--off', '--debug-query', '--stdin',
+    '-j', '--threads', '--heading', '--format', '--filter', '--inspect', '--no-ignore',
+    '--rewrite',
   ]);
-  const PATH_VALUE_FLAGS = new Set(['-c', '--config', '--rule', '--inspect']);
+  const PATH_VALUE_FLAGS = new Set(['-c', '--config', '--rule']);
+  // Optional-value / boolean flags NEVER consume the next positional token (only bare or inline `=val`).
+  const OPTIONAL_INLINE_FLAGS = new Set([
+    '--json', '--debug-query', '--error', '--warning', '--info', '--hint', '--off',
+  ]);
+  const BOOLEAN_FLAGS = new Set([
+    '--stdin', '--files-with-matches', '--count', '--version', '-V', '--help', '-h',
+  ]);
 
   let afterDoubleDash = false;
+  let sawFirstPositional = false;
   let subcommand = null;
 
   for (let i = 0; i < args.length; i += 1) {
@@ -830,7 +988,8 @@ function validateAstGrepArgs(args, options) {
       continue;
     }
 
-    if (!afterDoubleDash && i === 0 && !token.startsWith('-')) {
+    if (!afterDoubleDash && !sawFirstPositional && !token.startsWith('-')) {
+      sawFirstPositional = true;
       if (FORBIDDEN_SUBCOMMANDS.has(token)) {
         throw new Error(`Refusing disallowed ast-grep subcommand "${token}"`);
       }
@@ -838,25 +997,19 @@ function validateAstGrepArgs(args, options) {
         subcommand = token;
         continue;
       }
+      validateTargetPath(token, repoRoot, 'ast-grep target path', { env });
+      continue;
     }
 
     if (!afterDoubleDash && token.startsWith('-')) {
-      const { flag, inlineValue, hasInline } = splitFlagToken(token);
+      const { flag, inlineValue, hasInline } = parseFlagToken(token);
       if (FORBIDDEN_FLAGS.has(flag)) {
-        throw new Error(`Refusing interactive or mutating ast-grep flag "${flag}"`);
+        throw new Error(`Refusing interactive, mutating, or symlink-following ast-grep flag "${flag}"`);
       }
-      if (!hasInline && token.startsWith('-c') && token.length > 2) {
-        validateTargetPath(token.slice(2), repoRoot, 'ast-grep -c', { env });
+      if (OPTIONAL_INLINE_FLAGS.has(flag)) {
         continue;
       }
-      if (!hasInline && token.startsWith('-r') && token.length > 2) {
-        if (subcommand === 'scan' || subcommand === 'test') {
-          validateTargetPath(token.slice(2), repoRoot, 'ast-grep -r rule path', { env });
-        }
-        continue;
-      }
-      if (flag === '--json') {
-        // --json is either bare or --json=<style>; never consumes next token.
+      if (BOOLEAN_FLAGS.has(flag) && !hasInline) {
         continue;
       }
       if (flag === '-r') {
@@ -871,22 +1024,13 @@ function validateAstGrepArgs(args, options) {
         }
         continue;
       }
-      if (flag === '--rewrite') {
-        if (!hasInline) {
-          if (args[i + 1] === undefined) throw new Error('Missing value for ast-grep --rewrite');
-          i += 1;
-        }
-        continue;
-      }
       if (PATH_VALUE_FLAGS.has(flag)) {
         const val = hasInline ? inlineValue : args[i + 1];
         if (!hasInline) {
           if (val === undefined) throw new Error(`Missing value for ast-grep ${flag}`);
           i += 1;
         }
-        if (flag !== '--inspect') {
-          validateTargetPath(val, repoRoot, `ast-grep ${flag}`, { env });
-        }
+        validateTargetPath(val, repoRoot, `ast-grep ${flag}`, { env });
         continue;
       }
       if (NON_PATH_VALUE_FLAGS.has(flag)) {
@@ -896,7 +1040,7 @@ function validateAstGrepArgs(args, options) {
         }
         continue;
       }
-      continue;
+      throw new Error(`Refusing unrecognized or unsupported ast-grep flag "${token}"`);
     }
 
     validateTargetPath(token, repoRoot, 'ast-grep target path', { env });
@@ -907,11 +1051,15 @@ function validateAstGrepArgs(args, options) {
 
 function validateShellcheckArgs(args, options) {
   const { repoRoot, env } = options;
+  const FORBIDDEN_FLAGS = new Set(['-x', '--external-sources', '-a', '--check-sourced']);
   const NON_PATH_VALUE_FLAGS = new Set([
     '-f', '--format', '-s', '--shell', '-S', '--severity', '-e', '--exclude',
-    '-i', '--include', '-o', '--enable', '-W', '--wiki-link-count', '-C', '--color',
+    '-i', '--include', '-o', '--enable', '-W', '--wiki-link-count',
   ]);
   const PATH_VALUE_FLAGS = new Set(['-P', '--source-path', '--rcfile']);
+  // `-C` / `--color` has an optional value; only accept bare or inline `=always|auto|never` so it never swallows a path.
+  const OPTIONAL_INLINE_FLAGS = new Set(['-C', '--color']);
+  const BOOLEAN_FLAGS = new Set(['--norc', '--list-optional', '--version', '-V', '--help', '-h']);
 
   let afterDoubleDash = false;
   for (let i = 0; i < args.length; i += 1) {
@@ -921,12 +1069,14 @@ function validateShellcheckArgs(args, options) {
       continue;
     }
     if (!afterDoubleDash && token.startsWith('-')) {
-      const { flag, inlineValue, hasInline } = splitFlagToken(token);
-      if (!hasInline && token.startsWith('-P') && token.length > 2) {
-        for (const part of token.slice(2).split(path.delimiter)) {
-          if (!part || part === 'SCRIPTDIR') continue;
-          validateTargetPath(part, repoRoot, 'shellcheck -P', { env });
-        }
+      const { flag, inlineValue, hasInline } = parseFlagToken(token);
+      if (FORBIDDEN_FLAGS.has(flag)) {
+        throw new Error(`Refusing external-source shellcheck flag "${flag}"`);
+      }
+      if (OPTIONAL_INLINE_FLAGS.has(flag)) {
+        continue;
+      }
+      if (BOOLEAN_FLAGS.has(flag) && !hasInline) {
         continue;
       }
       if (PATH_VALUE_FLAGS.has(flag)) {
@@ -952,7 +1102,7 @@ function validateShellcheckArgs(args, options) {
         }
         continue;
       }
-      continue;
+      throw new Error(`Refusing unrecognized or unsupported shellcheck flag "${token}"`);
     }
     validateTargetPath(token, repoRoot, 'shellcheck target path', { env });
   }
@@ -963,17 +1113,24 @@ function validateGitleaksArgs(args, options) {
   const { repoRoot, env } = options;
   const ALLOWED_SUBCOMMANDS = new Set(['detect', 'protect', 'git', 'dir', 'version', 'help']);
   const FORBIDDEN_SUBCOMMANDS = new Set(['stdin']);
+  const FORBIDDEN_FLAGS = new Set(['--follow-symlinks']);
   const PATH_VALUE_FLAGS = new Set([
     '-s', '--source', '-c', '--config', '-b', '--baseline-path', '--gitleaks-ignore-path',
   ]);
   const OUTPUT_PATH_FLAGS = new Set(['-r', '--report-path']);
   const NON_PATH_VALUE_FLAGS = new Set([
     '-f', '--report-format', '-l', '--log-level', '--log-opts', '--max-target-megabytes',
-    '--redact', '--exit-code', '--enable-rule',
+    '--exit-code', '--enable-rule',
+  ]);
+  // `--redact` takes an optional percentage; only allow bare or inline `=<pct>` so it never swallows a target path.
+  const OPTIONAL_INLINE_FLAGS = new Set(['--redact']);
+  const BOOLEAN_FLAGS = new Set([
+    '--no-git', '--staged', '--verbose', '-v', '--no-banner', '--no-color',
+    '--ignore-gitleaks-allow', '--version', '--help', '-h',
   ]);
 
   let afterDoubleDash = false;
-  let sawSubcommand = false;
+  let sawFirstPositional = false;
 
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i];
@@ -981,23 +1138,26 @@ function validateGitleaksArgs(args, options) {
       afterDoubleDash = true;
       continue;
     }
-    if (!afterDoubleDash && !sawSubcommand && i === 0 && !token.startsWith('-')) {
+    if (!afterDoubleDash && !sawFirstPositional && !token.startsWith('-')) {
+      sawFirstPositional = true;
       if (FORBIDDEN_SUBCOMMANDS.has(token)) {
         throw new Error(`Refusing disallowed gitleaks subcommand "${token}"`);
       }
       if (ALLOWED_SUBCOMMANDS.has(token)) {
-        sawSubcommand = true;
         continue;
       }
+      validateTargetPath(token, repoRoot, 'gitleaks target path', { env });
+      continue;
     }
     if (!afterDoubleDash && token.startsWith('-')) {
-      const { flag, inlineValue, hasInline } = splitFlagToken(token);
-      if (!hasInline && token.length > 2 && (token.startsWith('-s') || token.startsWith('-c') || token.startsWith('-b'))) {
-        validateTargetPath(token.slice(2), repoRoot, `gitleaks ${token.slice(0, 2)}`, { env });
+      const { flag, inlineValue, hasInline } = parseFlagToken(token);
+      if (FORBIDDEN_FLAGS.has(flag)) {
+        throw new Error(`Refusing symlink-following gitleaks flag "${flag}"`);
+      }
+      if (OPTIONAL_INLINE_FLAGS.has(flag)) {
         continue;
       }
-      if (!hasInline && token.length > 2 && token.startsWith('-r')) {
-        validateTargetPath(token.slice(2), repoRoot, 'gitleaks -r', { allowTemp: true, env });
+      if (BOOLEAN_FLAGS.has(flag) && !hasInline) {
         continue;
       }
       if (OUTPUT_PATH_FLAGS.has(flag)) {
@@ -1025,12 +1185,43 @@ function validateGitleaksArgs(args, options) {
         }
         continue;
       }
-      continue;
+      throw new Error(`Refusing unrecognized or unsupported gitleaks flag "${token}"`);
     }
     validateTargetPath(token, repoRoot, 'gitleaks target path', { env });
   }
 
   return { argv: [...args], extraEnv: {} };
+}
+
+function validateHyperfineCommand(rawCmd, options) {
+  const { repoRoot, enclave, env } = options;
+  if (typeof rawCmd !== 'string' || !rawCmd.trim()) {
+    throw new Error('Invalid hyperfine command: empty');
+  }
+  if (HYPERFINE_SHELL_META_RE.test(rawCmd)) {
+    throw new Error('Refusing hyperfine command containing shell metacharacters');
+  }
+  const parts = rawCmd.trim().split(/\s+/);
+  const exe = parts[0];
+  if (!exe) {
+    throw new Error('Invalid hyperfine command: missing executable');
+  }
+  // Reject inline env assignments (e.g. `FOO=1 cmd`) which hyperfine --shell=none cannot safely execute.
+  if (exe.includes('=')) {
+    throw new Error(`Refusing hyperfine command with env assignment prefix "${exe}"`);
+  }
+  if (exe.includes('/') || exe.includes('\\') || exe.includes(':') || path.isAbsolute(exe)) {
+    // Only allow path-qualified executables that resolve strictly inside repoRoot without symlinks.
+    validateTargetPath(exe, repoRoot, 'hyperfine command executable', { env });
+  }
+  const baseLower = path.basename(exe).toLowerCase();
+  const baseNoExt = baseLower.replace(/\.(?:exe|cmd|bat|com|sh|ps1)$/i, '');
+  if (FORBIDDEN_SHELLS_AND_INTERPRETERS.has(baseLower) || FORBIDDEN_SHELLS_AND_INTERPRETERS.has(baseNoExt)) {
+    throw new Error(`Refusing shell or interpreter "${exe}" inside hyperfine command`);
+  }
+  if (enclave && (ENCLAVE_FORBIDDEN_NET_BINS.has(baseLower) || ENCLAVE_FORBIDDEN_NET_BINS.has(baseNoExt))) {
+    throw new Error(`Refusing network tool "${exe}" inside hyperfine command in enclave mode`);
+  }
 }
 
 function validateHyperfineArgs(args, options) {
@@ -1045,8 +1236,10 @@ function validateHyperfineArgs(args, options) {
   const NON_PATH_VALUE_FLAGS = new Set([
     '-w', '--warmup', '-m', '--min-runs', '-M', '--max-runs', '-r', '--runs',
     '-u', '--time-unit', '--style', '--sort', '-n', '--command-name',
-    '-P', '--parameter-scan', '-D', '--parameter-step-size', '-L', '--parameter-list',
-    '--reference', '--reference-name',
+    '-D', '--parameter-step-size', '--reference-name', '--min-benchmarking-time',
+  ]);
+  const BOOLEAN_FLAGS = new Set([
+    '--show-output', '--ignore-failure', '-i', '-N', '--version', '-V', '--help', '-h',
   ]);
 
   let afterDoubleDash = false;
@@ -1060,20 +1253,13 @@ function validateHyperfineArgs(args, options) {
       continue;
     }
     if (!afterDoubleDash && token.startsWith('-')) {
-      const { flag, inlineValue, hasInline } = splitFlagToken(token);
-      if (!hasInline && token.length > 2 && (token.startsWith('-p') || token.startsWith('-c') || token.startsWith('-s'))) {
-        throw new Error(`Refusing shell-executing hyperfine flag "${token.slice(0, 2)}"`);
-      }
-      if (!hasInline && token.length > 2 && token.startsWith('-S')) {
-        const val = token.slice(2);
-        if (val.trim().toLowerCase() !== 'none') {
-          throw new Error(`Refusing hyperfine -S=${val}: only --shell=none is permitted`);
-        }
-        hasShellNone = true;
-        continue;
-      }
+      const { flag, inlineValue, hasInline } = parseFlagToken(token);
       if (FORBIDDEN_FLAGS.has(flag)) {
         throw new Error(`Refusing shell-executing hyperfine flag "${flag}"`);
+      }
+      if (flag === '-N' && !hasInline) {
+        hasShellNone = true;
+        continue;
       }
       if (flag === '--shell' || flag === '-S') {
         const val = hasInline ? inlineValue : args[i + 1];
@@ -1085,6 +1271,16 @@ function validateHyperfineArgs(args, options) {
           throw new Error(`Refusing hyperfine ${flag}=${val}: only --shell=none is permitted`);
         }
         hasShellNone = true;
+        continue;
+      }
+      if (flag === '--reference') {
+        const val = hasInline ? inlineValue : args[i + 1];
+        if (!hasInline) {
+          if (val === undefined) throw new Error('Missing value for hyperfine --reference');
+          i += 1;
+        }
+        validateHyperfineCommand(val, options);
+        sawCommand = true;
         continue;
       }
       if (EXPORT_PATH_FLAGS.has(flag)) {
@@ -1106,12 +1302,13 @@ function validateHyperfineArgs(args, options) {
         }
         continue;
       }
-      continue;
+      if (BOOLEAN_FLAGS.has(flag) && !hasInline) {
+        continue;
+      }
+      throw new Error(`Refusing unrecognized or unsupported hyperfine flag "${token}"`);
     }
 
-    if (HYPERFINE_SHELL_META_RE.test(token)) {
-      throw new Error('Refusing hyperfine command containing shell metacharacters');
-    }
+    validateHyperfineCommand(token, options);
     sawCommand = true;
   }
 
@@ -1182,7 +1379,7 @@ function verifyResolvedExecutable(binaryPath, isInjectedFinder) {
 
   // Canonicalize Homebrew/shim symlinks to their real executable target and verify via fstat.
   const realPath = fs.realpathSync(binaryPath);
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   const fd = fs.openSync(realPath, flags);
   try {
     const fst = fs.fstatSync(fd);
@@ -1201,11 +1398,38 @@ function verifyResolvedExecutable(binaryPath, isInjectedFinder) {
   return realPath;
 }
 
-function resolveLocalBinary(toolSpec, env, findBin, isInjectedFinder) {
+function isVerifiedAstGrepSgBinary(verifiedPath, env, spawnImpl) {
+  try {
+    const res = spawnImpl(verifiedPath, ['--version'], {
+      env: scrubChildEnv(env, { enclave: true }),
+      shell: false,
+      timeout: DOCTOR_CREW_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    if (!res || res.error || res.status !== 0) return false;
+    return /^ast-grep\b/i.test(String(res.stdout || '').trim());
+  } catch {
+    return false;
+  }
+}
+
+function resolveLocalBinary(toolSpec, env, findBin, isInjectedFinder, spawnImpl = spawnSync) {
   for (const binName of toolSpec.binaries) {
     const found = findBin(binName, env);
     if (found) {
-      const verified = verifyResolvedExecutable(found, isInjectedFinder);
+      let verified;
+      try {
+        verified = verifyResolvedExecutable(found, isInjectedFinder);
+      } catch {
+        continue;
+      }
+      // On Linux, `/usr/bin/sg` is shadow-utils (setgroup), NOT ast-grep; verify identity unless mocked.
+      if (!isInjectedFinder && binName === 'sg' && !isVerifiedAstGrepSgBinary(verified, env, spawnImpl)) {
+        continue;
+      }
       return { binary: binName, path: found, resolvedPath: verified };
     }
   }
@@ -1463,7 +1687,7 @@ function runDoctor(options = {}, deps = {}) {
     const spec = ALLOWED_TOOL_SPECS[id];
     let local = null;
     try {
-      local = resolveLocalBinary(spec, env, findBin, isInjectedFinder);
+      local = resolveLocalBinary(spec, env, findBin, isInjectedFinder, spawnImpl);
     } catch {
       local = null;
     }
@@ -1585,17 +1809,23 @@ function executeTool(rawToolName, toolArgs = [], options = {}, deps = {}) {
   if (!localOnly) {
     const crewFound = findBin('crew', env);
     if (crewFound) {
-      execBinaryPath = verifyResolvedExecutable(crewFound, isInjectedFinder);
-      backend = 'foundry';
-      resolvedBinaryName = 'crew';
-      execArgv = safeToolArgv.length > 0
-        ? ['tool', 'run', toolSpec.canonical, '--', ...safeToolArgv]
-        : ['tool', 'run', toolSpec.canonical];
+      try {
+        execBinaryPath = verifyResolvedExecutable(crewFound, isInjectedFinder);
+        backend = 'foundry';
+        resolvedBinaryName = 'crew';
+        execArgv = safeToolArgv.length > 0
+          ? ['tool', 'run', toolSpec.canonical, '--', ...safeToolArgv]
+          : ['tool', 'run', toolSpec.canonical];
+      } catch {
+        // Fall back cleanly to local PATH binary when `crew` fails executable verification.
+        execBinaryPath = null;
+        backend = 'local';
+      }
     }
   }
 
   if (backend === 'local') {
-    const localFound = resolveLocalBinary(toolSpec, env, findBin, isInjectedFinder);
+    const localFound = resolveLocalBinary(toolSpec, env, findBin, isInjectedFinder, spawnImpl);
     if (localFound) {
       execBinaryPath = localFound.resolvedPath;
       resolvedBinaryName = localFound.binary;
@@ -1703,11 +1933,13 @@ function executeTool(rawToolName, toolArgs = [], options = {}, deps = {}) {
     ...(rawStderrBytes > 0 ? { stderr: sanitizeOutputSnippet(rawStderr, MAX_INLINE_STDERR_BYTES) } : {}),
   };
 
+  const allowOverflowWrite = !(options && options.writeOverflowArtifact === false);
   const needsOverflowFile =
-    artifact.explicit ||
-    stdoutInlineTruncated ||
-    stderrInlineTruncated ||
-    Buffer.byteLength(JSON.stringify(payload), 'utf8') > stdoutLimit;
+    allowOverflowWrite &&
+    (artifact.explicit ||
+      stdoutInlineTruncated ||
+      stderrInlineTruncated ||
+      Buffer.byteLength(JSON.stringify(payload), 'utf8') > stdoutLimit);
 
   if (needsOverflowFile) {
     const rawContent = rawStdout.length > 0

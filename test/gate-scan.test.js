@@ -11,6 +11,8 @@ const {
   MAX_STDOUT_BYTES,
   validateScopePath,
   validateOutPath,
+  stripCommentsAndExtractLiterals,
+  scanShellPureNode,
   capCompactJson,
   runGateScan,
   runVariantSearch,
@@ -334,5 +336,74 @@ test('gate-scan rejects symlink escapes, rejects path traversal on --scope/--out
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test('gate-scan falls back cleanly on ast-grep/shellcheck timeout or errors, preserves partial-coverage TLS checks, and stays linear on hostile inputs', () => {
+  const repoDir = makeTmpDir('nb-gate-fallback-');
+
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'app.js'),
+      [
+        'function f(el, v) {',
+        '  el.innerHTML = v;',
+        '  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";',
+        '}',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'script.sh'),
+      '#!/usr/bin/env bash\nrm -rf $UNQUOTED_DIR\n',
+      'utf8'
+    );
+
+    // 1. Mocked ast-grep timeout (ETIMEDOUT) and shellcheck error (exit 3, empty stdout) must fall back to pure-Node
+    const timeoutRes = runGateScan(
+      { repo: repoDir, localOnly: true },
+      {
+        env: { PATH: '/usr/bin' },
+        cwd: repoDir,
+        findExecutableOnPath: (name) => (name === 'ast-grep' || name === 'shellcheck' ? `/usr/bin/${name}` : null),
+        spawnSync: (bin) => {
+          if (bin.endsWith('ast-grep')) {
+            return { status: null, stdout: '', stderr: '', error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+          }
+          return { status: 3, stdout: '', stderr: 'shellcheck internal error' };
+        },
+      }
+    );
+    assert.strictEqual(timeoutRes.exitCode, 0);
+    assert.strictEqual(timeoutRes.payload.backends.astGrep, 'fallback-timeout');
+    assert.strictEqual(timeoutRes.payload.backends.shellcheck, 'fallback-tool-error');
+    const timeoutRules = new Set(timeoutRes.payload.findings.map((f) => f.ruleId));
+    assert.ok(timeoutRules.has('safe-dom-html-sink'), 'timeout must fall back to pure-Node for .innerHTML');
+    assert.ok(timeoutRules.has('safe-tls-disabled'), 'timeout must fall back to pure-Node for NODE_TLS_REJECT_UNAUTHORIZED');
+    assert.ok(timeoutRules.has('safe-shell-injection'), 'shellcheck exit 3 must fall back to pure-Node for unquoted vars');
+
+    // 2. Even when ast-grep returns exit 1 (0 matches), complementary pure-Node pass still catches NODE_TLS_REJECT_UNAUTHORIZED
+    const zeroMatchRes = runGateScan(
+      { repo: repoDir, localOnly: true },
+      {
+        env: { PATH: '/usr/bin' },
+        cwd: repoDir,
+        findExecutableOnPath: (name) => (name === 'ast-grep' ? '/usr/bin/ast-grep' : null),
+        spawnSync: () => ({ status: 1, stdout: '', stderr: '' }),
+      }
+    );
+    assert.ok(
+      zeroMatchRes.payload.findings.some((f) => f.ruleId === 'safe-tls-disabled' && f.file === 'src/app.js'),
+      'NODE_TLS_REJECT_UNAUTHORIZED must still be detected when ast-grep reports 0 matches'
+    );
+
+    // 3. Linear-time DoS regression checks
+    const t0 = Date.now();
+    stripCommentsAndExtractLiterals('x = ' + '/['.repeat(20000) + '\n', 'js');
+    scanShellPureNode('curl '.repeat(8000) + '\n' + 'a=' + '$a'.repeat(8000) + '\n', 'src/script.sh');
+    assert.ok(Date.now() - t0 < 2000, 'pure-Node lexers must remain linear on hostile repetition');
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });

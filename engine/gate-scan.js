@@ -228,6 +228,8 @@ const GATE_RULES = Object.freeze([
     title: 'TLS certificate verification disabled',
     langs: Object.freeze(['js', 'ts', 'py', 'go', 'rs']),
     remediation: 'Keep TLS certificate verification enabled and configure trusted CA roots explicitly.',
+    // Pure-Node supplements ast-grep for env-based (`NODE_TLS_REJECT_UNAUTHORIZED = "0"`) and stdlib (`ssl._create_unverified_context`) sinks.
+    astGrepPartialCoverage: true,
     astGrepPatterns: Object.freeze([
       Object.freeze({ lang: 'js', pattern: '{ $$$, rejectUnauthorized: false, $$$ }' }),
       Object.freeze({ lang: 'ts', pattern: '{ $$$, rejectUnauthorized: false, $$$ }' }),
@@ -510,7 +512,7 @@ function validateOutPath(repoRoot, modeSlug, explicitOut, nowDate = new Date(), 
 // --- Safe Bounded Repo File Walker (O_NOFOLLOW, Symlink-Escape Fail-Closed) ---
 
 function readPrefixNoFollow(filePath, maxBytes) {
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd;
   try {
     fd = fs.openSync(filePath, flags);
@@ -576,6 +578,7 @@ function handleWalkedSymlink(entryPath, relPosix, rootReal, stats) {
 
 function collectScanFiles(scopeInfo, options = {}) {
   const maxFiles = options.maxFiles || DEFAULT_MAX_FILES;
+  const maxWalkedEntries = Math.max(maxFiles * 10, 100000);
   const langFilter = options.lang || null;
   const { repoRoot, rootReal, rel: scopeRel, resolved: scopeResolved, isFile: scopeIsFile } = scopeInfo;
 
@@ -591,6 +594,7 @@ function collectScanFiles(scopeInfo, options = {}) {
     skippedInternalSymlinks: 0,
     cappedByMaxFiles: false,
     cappedByMaxBytes: false,
+    cappedByWalkEntries: false,
   };
 
   const considerFile = (fullPath, relPosix, st) => {
@@ -636,10 +640,16 @@ function collectScanFiles(scopeInfo, options = {}) {
   }
 
   const queue = [{ dir: scopeResolved, rel: scopeRel }];
-  while (queue.length > 0) {
-    const current = queue.shift();
+  let qIdx = 0;
+  while (qIdx < queue.length) {
+    const current = queue[qIdx];
+    qIdx += 1;
     const names = fs.readdirSync(current.dir).sort(cmpAscii);
     for (const name of names) {
+      if (stats.walkedEntries >= maxWalkedEntries) {
+        stats.cappedByWalkEntries = true;
+        return { files, stats };
+      }
       stats.walkedEntries += 1;
       if (CONTROL_OR_BIDI_RE.test(name)) continue;
       const entryPath = path.join(current.dir, name);
@@ -690,6 +700,8 @@ function stripCommentsAndExtractLiterals(source, lang) {
   const codeChars = new Array(len);
   const literals = [];
   let line = 1;
+  let noSlashBefore = -1;
+  let noCloseBracketBefore = -1;
 
   const isPython = lang === 'py';
   const isSql = lang === 'sql';
@@ -965,8 +977,8 @@ function stripCommentsAndExtractLiterals(source, lang) {
       continue;
     }
 
-    // 7. JS/TS regex literals (lightweight heuristic so `/shell: true/` isn't flagged as code)
-    if ((lang === 'js' || lang === 'ts') && ch === '/' && next !== '/' && next !== '*') {
+    // 7. JS/TS regex literals (linear-time O(N) heuristic so `/shell: true/` isn't flagged as code)
+    if ((lang === 'js' || lang === 'ts') && ch === '/' && next !== '/' && next !== '*' && i >= noSlashBefore) {
       let j = i - 1;
       while (j >= 0 && (source[j] === ' ' || source[j] === '\t')) j -= 1;
       const prev = j >= 0 ? source[j] : '';
@@ -978,14 +990,21 @@ function stripCommentsAndExtractLiterals(source, lang) {
         let k = i + 1;
         let inClass = false;
         let closed = false;
+        let hitKnownUnclosedClass = false;
         while (k < len && source[k] !== '\n') {
           if (source[k] === '\\' && k + 1 < len) {
             k += 2;
             continue;
           }
-          if (source[k] === '[') inClass = true;
-          else if (source[k] === ']') inClass = false;
-          else if (source[k] === '/' && !inClass) {
+          if (source[k] === '[') {
+            if (k < noCloseBracketBefore) {
+              hitKnownUnclosedClass = true;
+              break;
+            }
+            inClass = true;
+          } else if (source[k] === ']') {
+            inClass = false;
+          } else if (source[k] === '/' && !inClass) {
             closed = true;
             break;
           }
@@ -1001,6 +1020,13 @@ function stripCommentsAndExtractLiterals(source, lang) {
             i += 1;
           }
           continue;
+        }
+        if (!hitKnownUnclosedClass) {
+          if (inClass) {
+            noCloseBracketBefore = k;
+          } else {
+            noSlashBefore = k;
+          }
         }
       }
     }
@@ -1070,10 +1096,11 @@ function isBoundedSelectSql(rawText) {
 function scanAwaitInLoopsJsTs(codeOnly, origLines, fileRel, findings) {
   // Single-pass token/brace scanner for synchronous `for (...)`, `while (...)`, `do { ... }`
   const tokenRe = /\b(?:for\s+await|for|while|do|await|async|function)\b|=>|[{}()]/g;
-  const braceStack = []; // entries: { kind: 'loop'|'fn'|'other', loopKind?: string }
+  const braceStack = []; // entries: { kind: 'loop'|'fn'|'other', prevLoopDepth: number }
   let pendingLoop = null; // { kind: 'for'|'while'|'do', waitParen: boolean, parenDepth: number, expectBody: boolean }
   let pendingFn = false;
   let singleStmtLoopDepth = 0;
+  let activeLoopDepth = 0;
 
   let line = 1;
   let lastPos = 0;
@@ -1088,14 +1115,7 @@ function scanAwaitInLoopsJsTs(codeOnly, origLines, fileRel, findings) {
     lastPos = toPos;
   };
 
-  const inSyncLoop = () => {
-    if (singleStmtLoopDepth > 0) return true;
-    for (let k = braceStack.length - 1; k >= 0; k -= 1) {
-      if (braceStack[k].kind === 'fn') return false;
-      if (braceStack[k].kind === 'loop') return true;
-    }
-    return false;
-  };
+  const inSyncLoop = () => singleStmtLoopDepth > 0 || activeLoopDepth > 0;
 
   let match;
   while ((match = tokenRe.exec(codeOnly)) !== null) {
@@ -1123,19 +1143,23 @@ function scanAwaitInLoopsJsTs(codeOnly, origLines, fileRel, findings) {
 
     if (tok === '{') {
       if (pendingLoop && pendingLoop.expectBody) {
-        braceStack.push({ kind: 'loop', loopKind: pendingLoop.kind });
+        braceStack.push({ kind: 'loop', prevLoopDepth: activeLoopDepth });
+        activeLoopDepth += 1;
         pendingLoop = null;
       } else if (pendingFn) {
-        braceStack.push({ kind: 'fn' });
+        braceStack.push({ kind: 'fn', prevLoopDepth: activeLoopDepth });
+        activeLoopDepth = 0;
         pendingFn = false;
       } else {
-        braceStack.push({ kind: 'other' });
+        braceStack.push({ kind: 'other', prevLoopDepth: activeLoopDepth });
       }
       continue;
     }
 
     if (tok === '}') {
-      if (braceStack.length > 0) braceStack.pop();
+      if (braceStack.length > 0) {
+        activeLoopDepth = braceStack.pop().prevLoopDepth;
+      }
       continue;
     }
 
@@ -1346,36 +1370,51 @@ function scanShellPureNode(source, fileRel, options = {}) {
     const lineNum = i + 1;
     let flagged = false;
 
-    // 1. Pipe remote download directly to shell
-    if (/\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|da|z|k|a)?sh\b/.test(active)) {
-      findings.push(
-        makeFinding(
-          'safe-shell-injection',
-          fileRel,
-          lineNum,
-          1,
-          rawLine,
-          'pure-node',
-          'Piping remote download directly into a shell interpreter'
-        )
-      );
-      flagged = true;
+    // 1. Pipe remote download directly to shell (linear O(L), zero ReDoS)
+    if (active.includes('|') && (active.includes('curl') || active.includes('wget'))) {
+      const pipeSegments = active.split('|');
+      for (let s = 0; s < pipeSegments.length - 1; s += 1) {
+        if (
+          /\b(?:curl|wget)\b/.test(pipeSegments[s]) &&
+          /^\s*(?:sudo\s+)?(?:ba|da|z|k|a)?sh\b/.test(pipeSegments[s + 1])
+        ) {
+          findings.push(
+            makeFinding(
+              'safe-shell-injection',
+              fileRel,
+              lineNum,
+              1,
+              rawLine,
+              'pure-node',
+              'Piping remote download directly into a shell interpreter'
+            )
+          );
+          flagged = true;
+          break;
+        }
+      }
     }
 
-    // 2. Dynamic eval with variable or command substitution
-    if (!flagged && /(?:^|[;&|]\s*)eval\s+.*(?:\$|`)/.test(active)) {
-      findings.push(
-        makeFinding(
-          'safe-shell-injection',
-          fileRel,
-          lineNum,
-          active.indexOf('eval') + 1,
-          rawLine,
-          'pure-node',
-          'Dynamic eval with variable or command expansion risks shell injection'
-        )
-      );
-      flagged = true;
+    // 2. Dynamic eval with variable or command substitution (linear O(L), zero ReDoS)
+    if (!flagged && active.includes('eval') && (active.includes('$') || active.includes('`'))) {
+      const cmdSegments = active.split(/[;&|]/);
+      for (const seg of cmdSegments) {
+        if (/^\s*eval\s+/.test(seg) && (seg.includes('$') || seg.includes('`'))) {
+          findings.push(
+            makeFinding(
+              'safe-shell-injection',
+              fileRel,
+              lineNum,
+              active.indexOf('eval') + 1,
+              rawLine,
+              'pure-node',
+              'Dynamic eval with variable or command expansion risks shell injection'
+            )
+          );
+          flagged = true;
+          break;
+        }
+      }
     }
 
     if (flagged || options.skipQuotingCheck) continue;
@@ -1386,10 +1425,15 @@ function scanShellPureNode(source, fileRel, options = {}) {
     let inDoubleBracket = false;
     let inArith = false;
     const isSimpleAssign = /^\s*(?:export\s+|local\s+|readonly\s+)?[A-Za-z_][A-Za-z0-9_]*=/.test(active);
+    const eqIdx = isSimpleAssign ? active.indexOf('=') : -1;
+    let seenSpaceAfterEq = false;
 
     for (let k = 0; k < active.length; k += 1) {
       const c = active[k];
       const next = active[k + 1] || '';
+      if (isSimpleAssign && k > eqIdx && !seenSpaceAfterEq && (c === ' ' || c === '\t')) {
+        seenSpaceAfterEq = true;
+      }
       if (c === '\\' && !qSingle) {
         k += 1;
         continue;
@@ -1428,11 +1472,8 @@ function scanShellPureNode(source, fileRel, options = {}) {
 
       if (c === '$' && (next === '(' || next === '{' || /[A-Za-z_@]/.test(next))) {
         // Allow simple `VAR=$OTHER` RHS without whitespace splitting (unless `$(...)` or `$@`)
-        if (isSimpleAssign && next !== '(' && next !== '@') {
-          const eqIdx = active.indexOf('=');
-          if (k > eqIdx && !/\s/.test(active.slice(eqIdx + 1, k))) {
-            continue;
-          }
+        if (isSimpleAssign && next !== '(' && next !== '@' && k > eqIdx && !seenSpaceAfterEq) {
+          continue;
         }
         // Skip arithmetic $(( ... ))
         if (next === '(' && active[k + 2] === '(') {
@@ -1757,6 +1798,7 @@ function runAstGrepQuery(pattern, canonicalLang, targetRel, options, deps) {
         enclave: options.enclave,
         localOnly: options.localOnly,
         timeoutMs: options.timeoutMs,
+        writeOverflowArtifact: false,
       },
       deps
     );
@@ -1767,10 +1809,16 @@ function runAstGrepQuery(pattern, canonicalLang, targetRel, options, deps) {
   if (res.exitCode === 2 || (res.payload && res.payload.status === 'tool-missing')) {
     return { status: 'tool-missing', matches: [] };
   }
+  if (res.payload && res.payload.timedOut) {
+    return { status: 'timeout', matches: [] };
+  }
+  if (res.exitCode !== 0 && res.exitCode !== 1) {
+    return { status: 'tool-error', matches: [] };
+  }
 
   // ast-grep exits 0 on matches or 1 on zero matches; parse stdout JSON when present.
   const rawOut = String(res.rawStdout || '').trim();
-  if (!rawOut && (res.exitCode === 0 || res.exitCode === 1)) {
+  if (!rawOut) {
     const rawErr = String(res.rawStderr || '');
     if (res.exitCode === 1 && /error|invalid|cannot parse/i.test(rawErr)) {
       return { status: 'pattern-error', error: sanitizeText(rawErr, 200), matches: [] };
@@ -1803,6 +1851,7 @@ function runShellcheckOnFiles(shFiles, options, deps) {
           enclave: options.enclave,
           localOnly: options.localOnly,
           timeoutMs: options.timeoutMs,
+          writeOverflowArtifact: false,
         },
         deps
       );
@@ -1815,6 +1864,10 @@ function runShellcheckOnFiles(shFiles, options, deps) {
     }
     if (res.payload && res.payload.timedOut) {
       return { status: 'timeout', findings: [] };
+    }
+    // ShellCheck exits 0 (clean) or 1 (findings present); any other code (e.g. 2/3/4/127) fails closed to pure-Node fallback.
+    if (res.exitCode !== 0 && res.exitCode !== 1) {
+      return { status: 'tool-error', findings: [] };
     }
 
     const parsed = parseShellcheckJsonOutput(res.rawStdout, options.repoRoot, options.rootReal);
@@ -2189,9 +2242,17 @@ function runGateScan(options = {}, deps = {}) {
     let astGrepAvailable = null;
 
     for (const rule of astRules) {
+      // Track per-lang success/failure across ALL patterns for this rule; only skip pure-Node
+      // when every pattern for (rule, lang) succeeds AND the rule has full AST coverage.
+      const langPatternStats = new Map(); // lang -> { ok: number, failed: number }
       for (const patSpec of rule.astGrepPatterns) {
         if (!presentLangs.has(patSpec.lang)) continue;
         if (astGrepAvailable === false) break;
+
+        if (!langPatternStats.has(patSpec.lang)) {
+          langPatternStats.set(patSpec.lang, { ok: 0, failed: 0 });
+        }
+        const st = langPatternStats.get(patSpec.lang);
 
         const qRes = runAstGrepQuery(
           patSpec.pattern,
@@ -2204,15 +2265,15 @@ function runGateScan(options = {}, deps = {}) {
         if (qRes.status === 'tool-missing') {
           astGrepAvailable = false;
           backends.astGrep = 'missing-fallback-pure-node';
+          st.failed += 1;
           break;
         }
         if (qRes.status === 'ok') {
           astGrepAvailable = true;
-          backends.astGrep = 'foundry-bridge';
-          if (!astGrepCoveredRulesByLang.has(patSpec.lang)) {
-            astGrepCoveredRulesByLang.set(patSpec.lang, new Set());
+          st.ok += 1;
+          if (!backends.astGrep.startsWith('fallback-')) {
+            backends.astGrep = 'foundry-bridge';
           }
-          astGrepCoveredRulesByLang.get(patSpec.lang).add(rule.id);
 
           for (const m of qRes.matches) {
             // Only keep matches on files that passed our symlink/vendored/scope filter
@@ -2226,7 +2287,18 @@ function runGateScan(options = {}, deps = {}) {
             );
           }
         } else {
+          st.failed += 1;
           backends.astGrep = `fallback-${qRes.status}`;
+        }
+      }
+      if (!rule.astGrepPartialCoverage) {
+        for (const [lang, st] of langPatternStats.entries()) {
+          if (st.ok > 0 && st.failed === 0) {
+            if (!astGrepCoveredRulesByLang.has(lang)) {
+              astGrepCoveredRulesByLang.set(lang, new Set());
+            }
+            astGrepCoveredRulesByLang.get(lang).add(rule.id);
+          }
         }
       }
       if (astGrepAvailable === false) break;

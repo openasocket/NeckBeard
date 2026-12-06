@@ -216,18 +216,18 @@ const CONNECTOR_CREDENTIAL_PATTERNS = Object.freeze([
   ['Sentry auth token', /\bsntry[su]_[A-Za-z0-9_=+-]{16,}\b/],
   ['AWS access key', /\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b/],
   ['Anthropic API key', /\bsk-ant-[A-Za-z0-9_-]{16,}\b/],
-  ['OpenAI API key', /\bsk-(?:(?:proj|live|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+)/],
+  ['OpenAI API key', /\bsk-(?:(?:proj|live|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]{0,64}T3BlbkFJ[A-Za-z0-9_-]+)/],
   ['Slack token', /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/],
   ['Stripe live key', /\b(?:sk|rk|pk)_live_[0-9A-Za-z]{16,}\b/],
   ['Google API key', /\bAIza[0-9A-Za-z_-]{35}\b/],
   ['npm token', /\bnpm_[A-Za-z0-9]{16,}\b/],
   ['JWT token', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/],
-  ['embedded URL credentials', /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/],
-  ['auth header literal', /\b(?:Bearer|Basic|Token|ApiKey|Api-Key)\s+(?!\$\{?[A-Z][A-Z0-9_]{1,63}\}?$)[A-Za-z0-9._~+/=-]{8,}/i],
-  ['literal credential assignment', /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["'`]?(?!\$\{?[A-Z][A-Z0-9_]{1,63}\}?)[^\s"'`,;}{]{8,}/i],
+  ['embedded URL credentials', /\b[a-zA-Z][a-zA-Z0-9+.-]{0,15}:\/\/[^/\s:@]+:[^/\s@]+@/],
+  ['auth header literal', /\b(?:Bearer|Basic|Token|ApiKey|Api-Key)\s+(?!\$\{[A-Z][A-Z0-9_]{1,63}\}(?:\s|["'`,;)\}&]|$))(?!\$[A-Z][A-Z0-9_]{1,63}(?:\s|["'`,;)\}&]|$))[A-Za-z0-9._~+/={}$-]{8,}/i],
+  ['literal credential assignment', /\b(?:password|passwd|secret|token|apikey|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer|credential)\b["']?\s*[:=]\s*["'`]?(?!\$\{[A-Z][A-Z0-9_]{1,63}\}(?:\s|["'`,;)\}&]|$))(?!\$[A-Z][A-Z0-9_]{1,63}(?:\s|["'`,;)\}&]|$))[^\s"'`,;&]{8,}/i],
 ]);
 
-// Payload scrubbing patterns (global, non-backtracking).
+// Payload scrubbing patterns (global, linear, non-backtracking).
 const PAYLOAD_PEM_BLOCK_RE = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,16384}?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
 const PAYLOAD_SECRET_REPLACEMENTS = Object.freeze([
   [/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----/g, REDACTED_SECRET_MARKER],
@@ -236,28 +236,31 @@ const PAYLOAD_SECRET_REPLACEMENTS = Object.freeze([
   [/\bsntry[su]_[A-Za-z0-9_=+-]{16,}\b/g, REDACTED_SECRET_MARKER],
   [/\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b/g, REDACTED_SECRET_MARKER],
   [/\bsk-ant-[A-Za-z0-9_-]{16,}\b/g, REDACTED_SECRET_MARKER],
-  [/\bsk-(?:(?:proj|live|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]+)/g, REDACTED_SECRET_MARKER],
+  [/\bsk-(?:(?:proj|live|svcacct|admin)-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]{0,64}T3BlbkFJ[A-Za-z0-9_-]+)/g, REDACTED_SECRET_MARKER],
   [/\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, REDACTED_SECRET_MARKER],
   [/\b(?:sk|rk|pk)_live_[0-9A-Za-z]{16,}\b/g, REDACTED_SECRET_MARKER],
   [/\bAIza[0-9A-Za-z_-]{35}\b/g, REDACTED_SECRET_MARKER],
   [/\bnpm_[A-Za-z0-9]{16,}\b/g, REDACTED_SECRET_MARKER],
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, REDACTED_SECRET_MARKER],
-  [/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/\s:@]+:[^/\s@]+@/g, `$1${REDACTED_SECRET_MARKER}@`],
-  [/(\b(?:Bearer|Basic|Token|ApiKey|Api-Key)\s+)(?!\[REDACTED-SECRET\])(?!\$\{?[A-Z][A-Z0-9_]{1,63}\}?\b)[A-Za-z0-9._~+/=-]{8,}/gi, `$1${REDACTED_SECRET_MARKER}`],
-  [/(\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["'`]?)(?!\[REDACTED-SECRET\])(?!\$\{?[A-Z][A-Z0-9_]{1,63}\}?)[^\s"'`,;}{]{8,}/gi, `$1${REDACTED_SECRET_MARKER}`],
+  [/(\b[a-zA-Z][a-zA-Z0-9+.-]{0,15}:\/\/)[^/\s:@]+:[^/\s@]+@/g, `$1${REDACTED_SECRET_MARKER}@`],
+  [/(\b(?:Bearer|Basic|Token|ApiKey|Api-Key)\s+)(?!\[REDACTED-SECRET\])(?!\$\{[A-Z][A-Z0-9_]{1,63}\}(?:\s|["'`,;)\}&]|$))(?!\$[A-Z][A-Z0-9_]{1,63}(?:\s|["'`,;)\}&]|$))[A-Za-z0-9._~+/={}$-]{8,}/gi, `$1${REDACTED_SECRET_MARKER}`],
+  [/(\b(?:password|passwd|secret|token|apikey|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer|credential)\b["']?\s*[:=]\s*["'`]?)(?!\[REDACTED-SECRET\])(?!\$\{[A-Z][A-Z0-9_]{1,63}\}(?:\s|["'`,;)\}&]|$))(?!\$[A-Z][A-Z0-9_]{1,63}(?:\s|["'`,;)\}&]|$))[^\s"'`,;&]{8,}/gi, `$1${REDACTED_SECRET_MARKER}`],
 ]);
 
-// ANSI escape, C1 control, bidi, and invisible character patterns.
+// ANSI escape, C1 control, bidi, Unicode Tags block, and invisible character patterns.
 const ANSI_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\u009B[0-?]*[ -/]*[@-~]/g;
 const BIDI_CONTROL_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const UNICODE_TAG_RE = /[\u{E0000}-\u{E007F}]/gu;
 const EXTRA_INVISIBLE_RE = /[\u2028\u2029\u0080-\u009F]/g;
 const DISALLOWED_C0_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-const FULLWIDTH_DELIM_RE = /[\uFF1C\u27E8\u3008\uFF1E\u27E9\u3009\uFF3B\uFF3D\uFF0F]/g;
+const FULLWIDTH_DELIM_RE = /[\uFF1C\uFE64\u27E8\u3008\uFF1E\uFE65\u27E9\u3009\uFF3B\uFF3D\uFF0F]/g;
 const FULLWIDTH_DELIM_MAP = Object.freeze({
   '\uFF1C': '<',
+  '\uFE64': '<',
   '\u27E8': '<',
   '\u3008': '<',
   '\uFF1E': '>',
+  '\uFE65': '>',
   '\u27E9': '>',
   '\u3009': '>',
   '\uFF3B': '[',
@@ -268,9 +271,11 @@ const FULLWIDTH_DELIM_MAP = Object.freeze({
 // Tag & wire-tag smuggling neutralization patterns (linear, bounded).
 const FENCE_TAG_RE = /<\s*(\/?)\s*(untrusted(?:_[a-z0-9_-]{0,48})?)\b([^>]{0,256})>?/gi;
 const BARE_FENCE_TOKEN_RE = /\buntrusted_(?:external_human|event|cross_effort)_data\b/gi;
-const WIRE_TAG_RE = /\[\s*((?:CREW|NECKBEARD|PROPELLERHEAD|EDGELORD|TINFOIL|HEADHONCHO|RAINMAKER|MAESTRO)-[A-Z0-9_:-]{1,64})(?:\s+[^\]\n]{0,64})?\s*\]/gi;
-const MAESTRO_COMMENT_RE = /<!--\s*(?:MAESTRO|crew-board|\/?post\b)[^-]{0,256}-->/gi;
+// Neutralize wire tags on the opening `[PREFIX-TAG` even when attributes span >64 chars or newlines.
+const WIRE_TAG_RE = /\[\s*((?:CREW|NECKBEARD|PROPELLERHEAD|EDGELORD|TINFOIL|HEADHONCHO|RAINMAKER|DOMAINCRAFT|MAESTRO)-[A-Z0-9_:-]{1,64})(?:\s+[^\]\n]{0,64}\s*\]|\s*\])?/gi;
+const MAESTRO_COMMENT_RE = /<!--\s*(?:MAESTRO|crew-board|\/?post\b)[\s\S]{0,256}?(?:-->|$)/gi;
 const BASE64_TOKEN_RE = /[A-Za-z0-9+/_-]{16,}={0,2}/g;
+const HEX_TOKEN_RE = /\b(?:[0-9a-fA-F]{2}){12,256}\b/g;
 
 function truncateUtf8(str, maxBytes) {
   const s = String(str || '');
@@ -372,6 +377,33 @@ function validateSafePath(rawPath, repoRoot, label, options = {}) {
 
 // --- INV-16 Secret Detection (never echoes literal secret values) ---
 
+function extractHexDecodedViews(value) {
+  const views = [];
+  if (typeof value !== 'string' || value.length < 24) return views;
+  HEX_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = HEX_TOKEN_RE.exec(value)) !== null && views.length < 8) {
+    try {
+      const decoded = Buffer.from(m[0], 'hex').toString('utf8');
+      if (!decoded || decoded.includes('\uFFFD')) continue;
+      let printable = 0;
+      for (let i = 0; i < decoded.length; i += 1) {
+        const code = decoded.charCodeAt(i);
+        if ((code >= 0x20 && code <= 0x7e) || code === 0x09 || code === 0x0a || code === 0x0d) {
+          printable += 1;
+        }
+      }
+      if (printable / decoded.length >= 0.85) {
+        views.push({ view: 'hex_decoded', text: decoded });
+      }
+    } catch {
+      // ignore invalid hex
+    }
+  }
+  HEX_TOKEN_RE.lastIndex = 0;
+  return views;
+}
+
 function detectLiteralSecret(value, fieldPath = 'config') {
   if (typeof value !== 'string' || !value) return null;
 
@@ -398,10 +430,11 @@ function detectLiteralSecret(value, fieldPath = 'config') {
     };
   }
 
-  // 3. Check connector-specific credential patterns across de-obfuscated inspection views.
-  const views = buildInspectionViews(value);
+  // 3. Check connector-specific credential patterns across de-obfuscated + hex-decoded inspection views.
+  const views = [...buildInspectionViews(value), ...extractHexDecodedViews(value)];
   for (const v of views) {
     for (const [kind, re] of CONNECTOR_CREDENTIAL_PATTERNS) {
+      if (kind === 'embedded URL credentials' && !v.text.includes('://')) continue;
       if (re.test(v.text)) {
         const suffix = v.view === 'raw' ? '' : ` (${v.view})`;
         return {
@@ -531,6 +564,15 @@ function inspectConfigTreeForSecrets(node, context, state) {
   }
 
   if (typeof node === 'object') {
+    const proto = Object.getPrototypeOf(node);
+    if (proto !== Object.prototype && proto !== null) {
+      state.errors.push(`Non-plain object prototype forbidden at "${context.path || 'root'}"`);
+      return;
+    }
+    if (Object.getOwnPropertySymbols(node).length > 0) {
+      state.errors.push(`Symbol properties forbidden at "${context.path || 'root'}"`);
+      return;
+    }
     if (state.seen.has(node)) {
       state.errors.push(`Circular reference detected at "${context.path}"`);
       return;
@@ -545,16 +587,24 @@ function inspectConfigTreeForSecrets(node, context, state) {
         state.errors.push(`Control character in key at "${context.path}"`);
         continue;
       }
+      // Scan object keys themselves for embedded literal secrets (never echoing raw key).
+      const keyHit = detectLiteralSecret(key, context.path ? `${context.path}.<key>` : '<key>');
+      if (keyHit) {
+        state.secretViolations.push(keyHit.reason);
+        continue;
+      }
       const val = node[key];
-      const nextPath = context.path ? `${context.path}.${key}` : key;
-      const isEnvRoot = context.depth === 0 && key === 'env';
-      const isHeadersRoot = context.depth === 0 && key === 'headers';
+      const safeKeyLabel = key.length > 64 ? `${key.slice(0, 32)}...` : key;
+      const nextPath = context.path ? `${context.path}.${safeKeyLabel}` : safeKeyLabel;
+      const isEnvContainerKey = key === 'env' && isPlainObject(val);
+      const isHeadersContainerKey = key === 'headers' && isPlainObject(val);
       const isEnvChild = context.isEnvContainer;
       const isHeaderChild = context.isHeadersContainer;
 
       if (isEnvChild) {
         if (!ENV_VAR_NAME_RE.test(key)) {
-          state.errors.push(`Invalid environment variable name "${key}" at "${nextPath}"`);
+          // Never echo raw key in case a secret was placed in the key position.
+          state.errors.push(`Invalid environment variable name in env map at "${context.path || 'env'}"`);
           continue;
         }
         if (DANGEROUS_ENV_NAMES.has(key)) {
@@ -572,8 +622,9 @@ function inspectConfigTreeForSecrets(node, context, state) {
       const isEnvPointerKey = ENV_POINTER_KEY_RE.test(key);
       const isCredKey = !isEnvPointerKey && CREDENTIAL_KEY_RE.test(key);
       const isAuthHdr = isHeaderChild && AUTH_HEADER_NAME_RE.test(key);
+      const effectiveInCred = Boolean(context.inCredentialKey || isCredKey);
 
-      if (isCredKey && typeof val !== 'string' && val !== null && val !== undefined && !isPlainObject(val)) {
+      if (effectiveInCred && typeof val !== 'string' && val !== null && val !== undefined && !isPlainObject(val) && !Array.isArray(val)) {
         state.secretViolations.push(`INV-16 violation at "${nextPath}": non-reference literal credential forbidden`);
         continue;
       }
@@ -583,11 +634,11 @@ function inspectConfigTreeForSecrets(node, context, state) {
         {
           path: nextPath,
           depth: context.depth + 1,
-          isEnvContainer: isEnvRoot && isPlainObject(val),
-          isHeadersContainer: isHeadersRoot && isPlainObject(val),
+          isEnvContainer: isEnvContainerKey,
+          isHeadersContainer: isHeadersContainerKey,
           inEnvMap: isEnvChild,
           inAuthHeader: isAuthHdr,
-          inCredentialKey: isCredKey && !isPlainObject(val),
+          inCredentialKey: effectiveInCred,
         },
         state
       );
@@ -604,9 +655,12 @@ function inspectConfigTreeForSecrets(node, context, state) {
 function validateConnectorConfig(cfg, env = process.env, options = {}) {
   const safeEnv = env && typeof env === 'object' ? env : {};
   const safeOpts = options && typeof options === 'object' ? options : {};
+  const cfgEnclaveFlag =
+    isPlainObject(cfg) &&
+    (cfg.enclave === true || /^(?:1|true|yes)$/i.test(String(cfg.enclave || '').trim()));
   const enclaveActive =
     safeOpts.enclave === true ||
-    (isPlainObject(cfg) && cfg.enclave === true) ||
+    cfgEnclaveFlag ||
     isEnclaveEnabled(safeOpts, safeEnv);
 
   const fail = (code, errors, extra = {}) => ({
@@ -624,6 +678,14 @@ function validateConnectorConfig(cfg, env = process.env, options = {}) {
 
   if (!isPlainObject(cfg)) {
     return fail('INVALID_CONFIG', ['MCP connector config must be a plain JSON object']);
+  }
+
+  const rootProto = Object.getPrototypeOf(cfg);
+  if (rootProto !== Object.prototype && rootProto !== null) {
+    return fail('INVALID_CONFIG', ['MCP connector config must be a plain JSON object']);
+  }
+  if (Object.getOwnPropertySymbols(cfg).length > 0) {
+    return fail('INVALID_CONFIG', ['Symbol properties are forbidden in MCP connector config']);
   }
 
   // Reject prototype-pollution keys on root immediately.
@@ -646,7 +708,7 @@ function validateConnectorConfig(cfg, env = process.env, options = {}) {
     return fail(
       'ENCLAVE_BLOCKED',
       [
-        `External MCP connector${connectorId ? ` "${connectorId}"` : ''} is blocked in enclave mode (--enclave or CREW_ENCLAVE=1)`,
+        `External MCP connector${hasTemplate ? ` "${connectorId}"` : ''} is blocked in enclave mode (--enclave or CREW_ENCLAVE=1)`,
       ],
       { id: hasTemplate ? connectorId : null }
     );
@@ -661,10 +723,11 @@ function validateConnectorConfig(cfg, env = process.env, options = {}) {
   }
 
   if (!hasTemplate) {
+    // Never echo rawId verbatim so a misplaced secret in `id` cannot be reflected in errors.
     return fail(
       'UNKNOWN_CONNECTOR',
       [
-        `Unknown MCP connector "${typeof rawId === 'string' ? rawId : ''}": allowed read-only templates are ${SUPPORTED_CONNECTOR_IDS.join(', ')}`,
+        `Unknown MCP connector: allowed read-only templates are ${SUPPORTED_CONNECTOR_IDS.join(', ')}`,
       ]
     );
   }
@@ -686,6 +749,18 @@ function validateConnectorConfig(cfg, env = process.env, options = {}) {
   }
   if (inspectState.errors.length > 0) {
     return fail('INVALID_CONFIG', inspectState.errors, { id: template.id });
+  }
+
+  // Enforce strict top-level connector config schema allowlist (after INV-16 scan so secret keys always report INV16_LITERAL_SECRET).
+  const ALLOWED_CONFIG_TOP_KEYS = new Set([
+    'id', 'connector', 'template', 'name', 'description', 'enabled', 'enclave', 'enclaveAllowed',
+    'readOnly', 'allowMutations', 'auth', 'env', 'envVars', 'headers', 'tools', 'allowedTools',
+    'maxResponseBytes', 'endpoint', 'baseUrl', 'url', 'timeoutMs', 'note', 'notes', 'metadata',
+  ]);
+  for (const key of Object.getOwnPropertyNames(cfg)) {
+    if (!ALLOWED_CONFIG_TOP_KEYS.has(key)) {
+      return fail('INVALID_CONFIG', ['Unsupported top-level key in MCP connector config'], { id: template.id });
+    }
   }
 
   // Validate explicit env/headers container types if present.
@@ -722,7 +797,8 @@ function validateConnectorConfig(cfg, env = process.env, options = {}) {
       return fail('INV16_LITERAL_SECRET', ['cfg.auth must be a plain object specifying env-var-only auth'], { id: template.id });
     }
     if (cfg.auth.type !== undefined && cfg.auth.type !== 'env') {
-      return fail('INV16_LITERAL_SECRET', [`INV-16 violation: unsupported cfg.auth.type "${String(cfg.auth.type)}" (only "env" is permitted)`], { id: template.id });
+      // Never echo raw cfg.auth.type so a misplaced credential cannot be reflected.
+      return fail('INV16_LITERAL_SECRET', ['INV-16 violation: unsupported cfg.auth.type (only "env" is permitted)'], { id: template.id });
     }
     const checkPointer = (raw, label) => {
       if (typeof raw !== 'string') {
@@ -978,7 +1054,12 @@ function fenceExternalPayloadWithMeta(source, rawText, maxBytes = DEFAULT_MAX_RE
     );
   }
 
-  // Bound raw input before regex processing to protect against multi-MiB DoS.
+  // Bound raw input before regex processing to protect against multi-MiB DoS (surrogate-safe).
+  const sliceSafeUtf16 = (s, maxLen) => {
+    if (s.length <= maxLen) return s;
+    const code = s.charCodeAt(maxLen - 1);
+    return (code >= 0xd800 && code <= 0xdbff) ? s.slice(0, maxLen - 1) : s.slice(0, maxLen);
+  };
   let text;
   let inputPreTruncated = false;
   if (Buffer.isBuffer(rawText)) {
@@ -993,7 +1074,7 @@ function fenceExternalPayloadWithMeta(source, rawText, maxBytes = DEFAULT_MAX_RE
   } else if (typeof rawText === 'string') {
     if (rawText.length > MAX_INPUT_PAYLOAD_BYTES) {
       inputPreTruncated = true;
-      text = rawText.slice(0, MAX_INPUT_PAYLOAD_BYTES);
+      text = sliceSafeUtf16(rawText, MAX_INPUT_PAYLOAD_BYTES);
     } else {
       text = rawText;
     }
@@ -1006,7 +1087,7 @@ function fenceExternalPayloadWithMeta(source, rawText, maxBytes = DEFAULT_MAX_RE
     }
     if (serialized.length > MAX_INPUT_PAYLOAD_BYTES) {
       inputPreTruncated = true;
-      text = serialized.slice(0, MAX_INPUT_PAYLOAD_BYTES);
+      text = sliceSafeUtf16(serialized, MAX_INPUT_PAYLOAD_BYTES);
     } else {
       text = serialized;
     }
@@ -1017,7 +1098,7 @@ function fenceExternalPayloadWithMeta(source, rawText, maxBytes = DEFAULT_MAX_RE
   let tagsNeutralized = 0;
   let wireTagsNeutralized = 0;
 
-  // Step 1: Normalize line endings and strip ANSI escape sequences, bidi controls, invisible & C0 control chars.
+  // Step 1: Normalize line endings and strip ANSI escape sequences, bidi controls, Unicode Tags, invisible & C0 control chars.
   text = text.replace(/\r\n?/g, '\n');
   text = text.replace(ANSI_ESCAPE_RE, () => {
     ansiStripped += 1;
@@ -1027,10 +1108,19 @@ function fenceExternalPayloadWithMeta(source, rawText, maxBytes = DEFAULT_MAX_RE
     bidiStripped += 1;
     return '';
   });
+  text = text.replace(UNICODE_TAG_RE, '');
   text = text.replace(EXTRA_INVISIBLE_RE, '');
   text = stripInvisibleChars(text);
   text = text.replace(DISALLOWED_C0_RE, '');
   text = text.replace(FULLWIDTH_DELIM_RE, (ch) => FULLWIDTH_DELIM_MAP[ch] || ch);
+  // Bounded NFKC normalization collapses compatibility homoglyphs (e.g. small-form brackets) before tag checks.
+  text = text.normalize('NFKC');
+  text = text.replace(BIDI_CONTROL_RE, () => {
+    bidiStripped += 1;
+    return '';
+  });
+  text = text.replace(UNICODE_TAG_RE, '');
+  text = text.replace(DISALLOWED_C0_RE, '');
 
   // Step 2: Bounded fixed-point neutralization of embedded fence tags, Maestro/board comments, and wire tags.
   for (let pass = 0; pass < 4; pass += 1) {
@@ -1112,9 +1202,76 @@ const FORBIDDEN_BROWSER_FLAGS = new Set([
   '--disable-web-security',
   '--allow-running-insecure-content',
   '--ignore-certificate-errors',
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+  '--disable-gpu-sandbox',
+  '--user-data-dir',
+  '--profile-directory',
+  '--load-extension',
+  '--disable-extensions-except',
+  '--allow-file-access-from-files',
+  '--allow-universal-access-from-files',
+  '--proxy-server',
+  '--proxy-pac-url',
+  '--host-resolver-rules',
+  '--remote-debugging-pipe',
+  '--enable-unsafe-swiftshader',
 ]);
 
-const METADATA_HOST_RE = /^(?:169\.254\.\d{1,3}\.\d{1,3}|fe[89ab][0-9a-f]:|::ffff:(?:169\.254\.|a9fe:)|fd00:ec2::254|metadata\.google\.internal)$/i;
+const URL_BEARING_BROWSER_FLAGS = new Set(['--app', '--homepage']);
+const DISALLOWED_BROWSER_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]{0,15}:/;
+
+function normalizeBrowserHost(rawHostname) {
+  const lowered = String(rawHostname || '').toLowerCase();
+  const unbracketed = lowered.startsWith('[') && lowered.endsWith(']')
+    ? lowered.slice(1, -1)
+    : lowered;
+  return unbracketed.replace(/\.+$/, '');
+}
+
+function isDisallowedBrowserHost(host) {
+  if (!host) return true;
+  return (
+    /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^0\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    host === '100.100.100.200' ||
+    host === '::' ||
+    /^fe[89ab][0-9a-f]:/i.test(host) ||
+    /^::ffff:(?:169\.254\.|a9fe:|0\.|0:0)/i.test(host) ||
+    /^::(?:169\.254\.|a9fe:)/i.test(host) ||
+    /^64:ff9b::(?:169\.254\.|a9fe:)/i.test(host) ||
+    host === 'fd00:ec2::254' ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    host === 'instance-data'
+  );
+}
+
+function validateBrowserUrlValue(rawUrl, idxLabel) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid URL argument at ${idxLabel}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Refusing disallowed browser URL scheme "${parsed.protocol}" at ${idxLabel}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Refusing browser URL argument with embedded credentials');
+  }
+  const host = normalizeBrowserHost(parsed.hostname);
+  if (isDisallowedBrowserHost(host)) {
+    throw new Error(`Refusing link-local or cloud metadata URL host "${parsed.hostname}"`);
+  }
+}
+
+function normalizeBrowserFlagName(rawFlag) {
+  // Chromium base::CommandLine treats single-dash `-flag` identically to `--flag`.
+  if (rawFlag.startsWith('--')) return rawFlag.toLowerCase();
+  if (rawFlag.startsWith('-') && rawFlag.length > 1) return `--${rawFlag.slice(1).toLowerCase()}`;
+  return rawFlag.toLowerCase();
+}
 
 function buildSafeHeadlessBrowserArgs(extraArgs = []) {
   if (extraArgs === undefined || extraArgs === null) {
@@ -1143,13 +1300,25 @@ function buildSafeHeadlessBrowserArgs(extraArgs = []) {
     }
 
     const trimmed = arg.trim();
-    const eqIdx = trimmed.indexOf('=');
-    const flag = eqIdx > 0 ? trimmed.slice(0, eqIdx) : trimmed;
-    const inlineVal = eqIdx > 0 ? trimmed.slice(eqIdx + 1) : null;
-    const lowerFlag = flag.toLowerCase();
+    if (trimmed.startsWith('/')) {
+      throw new Error(`Refusing slash-prefixed browser argument at index ${i}`);
+    }
 
-    if (FORBIDDEN_BROWSER_FLAGS.has(lowerFlag)) {
-      throw new Error(`Refusing unsafe headless browser flag "${flag}"`);
+    const isFlag = trimmed.startsWith('-');
+    const eqIdx = isFlag ? trimmed.indexOf('=') : -1;
+    const rawFlag = eqIdx > 0 ? trimmed.slice(0, eqIdx) : trimmed;
+    const inlineVal = eqIdx > 0 ? trimmed.slice(eqIdx + 1) : null;
+    const lowerFlag = isFlag ? normalizeBrowserFlagName(rawFlag) : '';
+
+    if (isFlag && FORBIDDEN_BROWSER_FLAGS.has(lowerFlag)) {
+      throw new Error(`Refusing unsafe headless browser flag "${rawFlag}"`);
+    }
+
+    if (lowerFlag === '--use-mock-keychain') {
+      if (inlineVal !== null) {
+        throw new Error(`Refusing headless browser override "${trimmed}": must remain --use-mock-keychain`);
+      }
+      continue;
     }
 
     if (lowerFlag === '--headless') {
@@ -1191,35 +1360,41 @@ function buildSafeHeadlessBrowserArgs(extraArgs = []) {
         }
         i += 1;
       }
-      if (String(val).trim() === '*') {
+      const origins = String(val).split(',').map((s) => s.trim());
+      if (origins.some((o) => !o || o === '*' || o.includes('*'))) {
         throw new Error('Refusing wildcard --remote-allow-origins=*');
       }
-      validatedExtras.push(inlineVal !== null ? trimmed : flag, ...(inlineVal !== null ? [] : [String(val).trim()]));
+      validatedExtras.push(inlineVal !== null ? `--remote-allow-origins=${inlineVal}` : '--remote-allow-origins', ...(inlineVal !== null ? [] : [String(val).trim()]));
       continue;
     }
 
-    // Guard against URLs with embedded credentials or cloud metadata hosts.
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-      let parsed;
-      try {
-        parsed = new URL(trimmed);
-      } catch {
-        throw new Error(`Invalid URL argument at index ${i}`);
+    if (isFlag && URL_BEARING_BROWSER_FLAGS.has(lowerFlag)) {
+      const val = inlineVal !== null ? inlineVal : extraArgs[i + 1];
+      if (inlineVal === null) {
+        if (typeof val !== 'string' || !val.trim() || CONTROL_CHAR_RE.test(val)) {
+          throw new Error(`Invalid or missing value for ${lowerFlag}`);
+        }
+        i += 1;
       }
-      if (parsed.username || parsed.password) {
-        throw new Error('Refusing browser URL argument with embedded credentials');
-      }
-      const rawHost = String(parsed.hostname || '').toLowerCase();
-      const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
-      if (METADATA_HOST_RE.test(host)) {
-        throw new Error(`Refusing link-local or cloud metadata URL host "${parsed.hostname}"`);
-      }
-    }
-
-    if (requiredSet.has(trimmed)) {
+      validateBrowserUrlValue(String(val).trim(), `flag ${lowerFlag}`);
+      validatedExtras.push(inlineVal !== null ? `${lowerFlag}=${inlineVal}` : lowerFlag, ...(inlineVal !== null ? [] : [String(val).trim()]));
       continue;
     }
-    validatedExtras.push(trimmed);
+
+    if (isFlag && inlineVal !== null && DISALLOWED_BROWSER_SCHEME_RE.test(inlineVal.trim())) {
+      validateBrowserUrlValue(inlineVal.trim(), `flag ${lowerFlag}`);
+    }
+
+    // Guard positional URLs (and reject non-http/https schemes such as file:, chrome:, devtools:, javascript:, data:).
+    if (!isFlag && DISALLOWED_BROWSER_SCHEME_RE.test(trimmed)) {
+      validateBrowserUrlValue(trimmed, `index ${i}`);
+    }
+
+    const normalizedOut = isFlag ? (inlineVal !== null ? `${lowerFlag}=${inlineVal}` : lowerFlag) : trimmed;
+    if (requiredSet.has(normalizedOut)) {
+      continue;
+    }
+    validatedExtras.push(normalizedOut);
   }
 
   return [...REQUIRED_HEADLESS_BROWSER_ARGS, ...validatedExtras];
@@ -1227,26 +1402,57 @@ function buildSafeHeadlessBrowserArgs(extraArgs = []) {
 
 // --- Compact JSON Output Cap (`<= 8192` UTF-8 bytes) ---
 
+function refenceToFitJsonLimit(clone, limit) {
+  const source = typeof clone.source === 'string' ? clone.source : 'external';
+  const rawFenced = clone.fenced;
+  // Extract inner body if already wrapped, otherwise fence raw string.
+  const openEnd = rawFenced.indexOf('>\n');
+  const closeStart = rawFenced.lastIndexOf(`\n</${UNTRUSTED_FENCE_TAG}>`);
+  const innerBody = openEnd >= 0 && closeStart > openEnd ? rawFenced.slice(openEnd + 2, closeStart) : rawFenced;
+  const openTag = `<${UNTRUSTED_FENCE_TAG} source="${sanitizeSourceName(source)}">\n`;
+  const closeTag = `\n</${UNTRUSTED_FENCE_TAG}>`;
+  const minFenceBytes = Buffer.byteLength(openTag, 'utf8') + Buffer.byteLength(closeTag, 'utf8');
+
+  let lo = minFenceBytes;
+  let hi = Math.min(Buffer.byteLength(rawFenced, 'utf8'), limit);
+  let best = null;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidateFenced = fenceExternalPayload(source, innerBody, mid);
+    const candidateJson = JSON.stringify({ ...clone, fenced: candidateFenced });
+    if (Buffer.byteLength(candidateJson, 'utf8') <= limit) {
+      best = candidateJson;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
 function capCompactJson(payload, maxBytes = MAX_STDOUT_BYTES - 1) {
-  const limit = Math.max(128, Math.floor(Number(maxBytes) || MAX_STDOUT_BYTES - 1));
+  const limit = Math.max(2, Math.floor(Number(maxBytes) || MAX_STDOUT_BYTES - 1));
   const full = JSON.stringify(payload);
   if (Buffer.byteLength(full, 'utf8') <= limit) {
     return full;
   }
 
   const clone = isPlainObject(payload) ? { ...payload, truncatedInStdout: true } : { status: 'ok', truncatedInStdout: true };
+  if (typeof clone.status === 'string' && Buffer.byteLength(clone.status, 'utf8') > 32) {
+    clone.status = truncateUtf8(clone.status, 32);
+  }
 
-  // Trim bulky `fenced` text first if present.
+  // Re-fence `fenced` text cleanly so an unclosed `<untrusted_external_human_data>` tag is NEVER emitted.
   if (typeof clone.fenced === 'string') {
-    const probe = { ...clone, fenced: '' };
-    const overhead = Buffer.byteLength(JSON.stringify(probe), 'utf8');
-    const available = Math.max(0, limit - overhead - 64);
-    clone.fenced = truncateUtf8(clone.fenced, available);
-    const candidate = JSON.stringify(clone);
-    if (Buffer.byteLength(candidate, 'utf8') <= limit) {
-      return candidate;
+    const refencedJson = refenceToFitJsonLimit(clone, limit);
+    if (refencedJson !== null) {
+      return refencedJson;
     }
     delete clone.fenced;
+    const withoutFenced = JSON.stringify(clone);
+    if (Buffer.byteLength(withoutFenced, 'utf8') <= limit) {
+      return withoutFenced;
+    }
   }
 
   // Trim arrays if still oversized.
@@ -1262,7 +1468,7 @@ function capCompactJson(payload, maxBytes = MAX_STDOUT_BYTES - 1) {
 
   // Trim error string if oversized.
   if (typeof clone.error === 'string') {
-    clone.error = truncateUtf8(clone.error, Math.max(64, limit - 96));
+    clone.error = truncateUtf8(clone.error, Math.max(0, limit - 96));
     const candidate = JSON.stringify(clone);
     if (Buffer.byteLength(candidate, 'utf8') <= limit) {
       return candidate;
@@ -1270,10 +1476,18 @@ function capCompactJson(payload, maxBytes = MAX_STDOUT_BYTES - 1) {
   }
 
   const minimal = {
-    status: typeof clone.status === 'string' ? clone.status : 'ok',
+    status: typeof clone.status === 'string' ? truncateUtf8(clone.status, 32) : 'ok',
     truncatedInStdout: true,
   };
-  return JSON.stringify(minimal);
+  const minJson = JSON.stringify(minimal);
+  if (Buffer.byteLength(minJson, 'utf8') <= limit) {
+    return minJson;
+  }
+  const tiny = '{"truncated":true}';
+  if (Buffer.byteLength(tiny, 'utf8') <= limit) {
+    return tiny;
+  }
+  return '{}';
 }
 
 // --- CLI Parsing & Runner ---
@@ -1457,8 +1671,9 @@ function runMcpAdapter(argv = [], deps = {}) {
     let parsedCfg;
     try {
       parsedCfg = JSON.parse(rawJson);
-    } catch (err) {
-      throw new Error(`Invalid connector config JSON: ${err.message}`);
+    } catch {
+      // Never echo raw JSON.parse error message so malformed secret literals cannot leak to stdout.
+      throw new Error('Invalid connector config JSON');
     }
 
     const validation = validateConnectorConfig(parsedCfg, env, {
@@ -1504,7 +1719,12 @@ function runMcpAdapter(argv = [], deps = {}) {
     }
 
     if (opts.raw) {
-      return { exitCode: 0, text: res.fenced + '\n' };
+      // Strictly enforce <= MAX_STDOUT_BYTES (8192B) on CLI stdout including trailing newline;
+      // full requested payload (up to 16 KiB) is already written to --out when provided.
+      const rawOut = res.bytes > MAX_STDOUT_BYTES - 1
+        ? fenceExternalPayload(opts.source, rawInput, MAX_STDOUT_BYTES - 1)
+        : res.fenced;
+      return { exitCode: 0, text: rawOut + '\n' };
     }
 
     return {

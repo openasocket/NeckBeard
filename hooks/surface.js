@@ -161,7 +161,7 @@ const FORBIDDEN_BENCHMARK_KEYS = new Set(['__proto__', 'constructor', 'prototype
 const MAX_BENCHMARKS = 64;
 
 // Patterns that must always be censored from load strings, .neckbeard.json, inbox, or memory entries.
-const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|intranet|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|tmp|Volumes|etc|root)\/\S+|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-)[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/gi;
+const SENSITIVE_TEXT = /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{1,128}\b|(?<![\w-])[\w-]{1,63}\.(?:internal|corp|local|lan|intranet|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|tmp|Volumes|etc|root)\/\S+|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-)[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/gi;
 
 const SENSITIVE_SECRET_RE = /(?:-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-)[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/;
 
@@ -366,12 +366,17 @@ function buildInspectionViews(text) {
   push('normalized', normalizeUnicode(raw));
   const jsonUnescaped = normalizeUnicode(decodeJsonEscapes(raw));
   push('json_unescaped', jsonUnescaped);
+  let urlDecoded = null;
   if (jsonUnescaped.includes('%') || raw.includes('%')) {
-    push('url_decoded', normalizeUnicode(decodeUrlPercent(jsonUnescaped)));
+    urlDecoded = normalizeUnicode(decodeUrlPercent(jsonUnescaped));
+    push('url_decoded', urlDecoded);
   }
   for (const b64 of extractBase64DecodedViews(raw)) push('base64_decoded', b64);
   if (jsonUnescaped !== raw) {
     for (const b64 of extractBase64DecodedViews(jsonUnescaped)) push('base64_decoded', b64);
+  }
+  if (urlDecoded && urlDecoded !== jsonUnescaped && urlDecoded !== raw) {
+    for (const b64 of extractBase64DecodedViews(urlDecoded)) push('base64_decoded', b64);
   }
   return views;
 }

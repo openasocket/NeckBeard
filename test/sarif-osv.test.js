@@ -709,6 +709,38 @@ test('offline OSV/RustSec/GHSA matching, CISA KEV/EPSS elevation, tampered SHA-2
     const capped = capCompactJson({ status: 'ok', findings: Array.from({ length: 200 }, (_, i) => ({ id: `F-${i}`, msg: 'x'.repeat(80) })) }, MAX_STDOUT_BYTES);
     assert.ok(Buffer.byteLength(capped, 'utf8') <= MAX_STDOUT_BYTES);
     assert.strictEqual(JSON.parse(capped).truncated, true);
+
+    // 6. Synced osv-rustsec with unsynced cisa-kev-epss succeeds gracefully (no-op KEV/EPSS)
+    fs.rmSync(path.join(crewDir, 'datasets', DATASET_CISA_KEV_EPSS), { recursive: true, force: true });
+    writeDatasetWithManifest(crewDir, DATASET_OSV_RUSTSEC, '2026-12-05', { 'advisories.jsonl': osvJsonl });
+    const noKevRes = runCveCheck(repoDir, {}, { env, cwd: repoDir });
+    assert.strictEqual(noKevRes.exitCode, 0);
+    assert.strictEqual(noKevRes.payload.status, 'ok');
+    assert.strictEqual(noKevRes.payload.kevEpss.synced, false);
+    assert.strictEqual(noKevRes.payload.dataset.digestVerified, true);
+
+    // 7. Partial SHA-256 manifest (1 hashed file + 1 unhashed file) reports digestVerified: false
+    const partialDir = path.join(crewDir, 'datasets', DATASET_OSV_RUSTSEC);
+    fs.rmSync(partialDir, { recursive: true, force: true });
+    fs.mkdirSync(partialDir, { recursive: true });
+    fs.writeFileSync(path.join(partialDir, 'a.jsonl'), osvJsonl, 'utf8');
+    fs.writeFileSync(path.join(partialDir, 'b.jsonl'), '\n', 'utf8');
+    const aSha = crypto.createHash('sha256').update(Buffer.from(osvJsonl, 'utf8')).digest('hex');
+    fs.writeFileSync(
+      path.join(partialDir, 'current.json'),
+      JSON.stringify({ version: '2026-12-05', files: [{ path: 'a.jsonl', sha256: aSha }, { path: 'b.jsonl' }] }),
+      'utf8'
+    );
+    const partialRes = runCveCheck(repoDir, {}, { env, cwd: repoDir });
+    assert.strictEqual(partialRes.payload.dataset.digestVerified, false);
+
+    // 8. Malformed SARIF JSON error must not echo raw file contents
+    const secretSarif = path.join(repoDir, 'malformed-secret.sarif');
+    fs.writeFileSync(secretSarif, '{ "secret": "ghp_SHOULD_NOT_ECHO_1234567890" ', 'utf8');
+    assert.throws(
+      () => runSarifBridge(secretSarif, repoDir, {}, { env, cwd: repoDir }),
+      (err) => err && /Invalid SARIF JSON/.test(err.message) && !err.message.includes('ghp_SHOULD_NOT_ECHO')
+    );
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
     fs.rmSync(crewDir, { recursive: true, force: true });

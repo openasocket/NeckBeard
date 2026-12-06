@@ -175,7 +175,7 @@ function readRegularBufferBounded(filePath, maxBytes, label = 'file', stopDir = 
     throw new Error(`${label} exceeds max size of ${maxBytes} bytes (${lst.size} bytes): ${resolved}`);
   }
 
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd;
   try {
     fd = fs.openSync(resolved, flags);
@@ -325,6 +325,11 @@ function validateOutPath(repoRoot, mode, explicitOut, nowDate = new Date(), env 
 function collectManifestFileSpecs(obj, baseDir, datasetDir, out) {
   if (!isPlainObject(obj)) return;
 
+  const byResolved = new Map();
+  for (const existing of out) {
+    byResolved.set(existing.resolved, existing);
+  }
+
   const pushSpec = (rawRel, rawSha) => {
     if (typeof rawRel !== 'string' || !rawRel.trim()) {
       throw new Error('Dataset manifest contains an invalid empty file path');
@@ -338,10 +343,15 @@ function collectManifestFileSpecs(obj, baseDir, datasetDir, out) {
       ? parseSha256Digest(String(rawSha), `SHA-256 for ${trimmedRel}`)
       : null;
     const relFromDataset = path.relative(datasetDir, resolved).split(path.sep).join('/');
-    if (!out.some((entry) => entry.resolved === resolved)) {
-      out.push({ resolved, relPath: relFromDataset, sha256 });
+    const existing = byResolved.get(resolved);
+    if (!existing) {
+      if (out.length >= MAX_DATASET_FILES) {
+        throw new Error(`Dataset manifest exceeds maximum file count of ${MAX_DATASET_FILES}`);
+      }
+      const entry = { resolved, relPath: relFromDataset, sha256 };
+      out.push(entry);
+      byResolved.set(resolved, entry);
     } else if (sha256) {
-      const existing = out.find((entry) => entry.resolved === resolved);
       if (existing.sha256 && existing.sha256 !== sha256) {
         throw new Error(`Conflicting SHA-256 entries for dataset file "${relFromDataset}"`);
       }
@@ -521,8 +531,8 @@ function loadOfflineDataset(datasetName, env = process.env) {
       let manifestObj;
       try {
         manifestObj = JSON.parse(manifestBuf.toString('utf8'));
-      } catch (err) {
-        throw new Error(`Invalid JSON in ${datasetName} manifest: ${err.message}`);
+      } catch {
+        throw new Error(`Invalid JSON in ${datasetName} manifest`);
       }
       if (!isPlainObject(manifestObj)) {
         throw new Error(`Expected JSON object in ${datasetName} manifest`);
@@ -549,8 +559,8 @@ function loadOfflineDataset(datasetName, env = process.env) {
         let manifestObj;
         try {
           manifestObj = JSON.parse(snapManifestBuf.toString('utf8'));
-        } catch (err) {
-          throw new Error(`Invalid JSON in ${datasetName} snapshot manifest.json: ${err.message}`);
+        } catch {
+          throw new Error(`Invalid JSON in ${datasetName} snapshot manifest.json`);
         }
         if (!isPlainObject(manifestObj)) {
           throw new Error(`Expected JSON object in ${datasetName} snapshot manifest.json`);
@@ -587,8 +597,8 @@ function loadOfflineDataset(datasetName, env = process.env) {
     let manifestObj;
     try {
       manifestObj = JSON.parse(manifestBuf.toString('utf8'));
-    } catch (err) {
-      throw new Error(`Invalid JSON in ${datasetName}/manifest.json: ${err.message}`);
+    } catch {
+      throw new Error(`Invalid JSON in ${datasetName}/manifest.json`);
     }
     if (!isPlainObject(manifestObj)) {
       throw new Error(`Expected JSON object in ${datasetName}/manifest.json`);
@@ -650,8 +660,10 @@ function loadOfflineDataset(datasetName, env = process.env) {
     status: 'synced',
     dataset: datasetName,
     hint: null,
-    digestVerified: verifiedFileCount > 0 || manifestVerified,
+    digestVerified: loadedFiles.length > 0 && verifiedFileCount === loadedFiles.length,
+    manifestVerified,
     verifiedFileCount,
+    totalFileCount: loadedFiles.length,
     version,
     files: loadedFiles,
   };
@@ -780,8 +792,8 @@ function loadKevEpssIndex(env = process.env) {
         let parsed;
         try {
           parsed = JSON.parse(line);
-        } catch (err) {
-          throw new Error(`Invalid JSONL in ${DATASET_CISA_KEV_EPSS}/${file.relPath}: ${err.message}`);
+        } catch {
+          throw new Error(`Invalid JSONL in ${DATASET_CISA_KEV_EPSS}/${file.relPath}`);
         }
         parseKevEpssRecord(parsed, kevMap, epssMap);
         count += 1;
@@ -793,8 +805,8 @@ function loadKevEpssIndex(env = process.env) {
     let parsed;
     try {
       parsed = JSON.parse(file.text);
-    } catch (err) {
-      throw new Error(`Invalid JSON in ${DATASET_CISA_KEV_EPSS}/${file.relPath}: ${err.message}`);
+    } catch {
+      throw new Error(`Invalid JSON in ${DATASET_CISA_KEV_EPSS}/${file.relPath}`);
     }
 
     if (Array.isArray(parsed)) {
@@ -832,10 +844,13 @@ function loadKevEpssIndex(env = process.env) {
         }
       }
       if (isPlainObject(parsed.epss)) {
+        let epssCount = 0;
         for (const [k, v] of Object.entries(parsed.epss)) {
+          if (epssCount >= MAX_ADVISORY_RECORDS) break;
           if (FORBIDDEN_KEYS.has(k)) continue;
           const cve = normalizeCveId(k);
           if (!cve) continue;
+          epssCount += 1;
           if (typeof v === 'number' || typeof v === 'string') {
             parseKevEpssRecord({ cve, epss: v }, kevMap, epssMap);
           } else if (isPlainObject(v)) {
@@ -1384,9 +1399,8 @@ function parseSarifDocument(parsed, repoRoot = null) {
           existing.severity = severity;
         }
         for (const c of cves) {
-          if (!existing.cves.includes(c)) existing.cves.push(c);
+          existing._cveSet.add(c);
         }
-        existing.cves.sort();
       } else {
         dedup.set(dedupKey, {
           source: 'sarif',
@@ -1396,7 +1410,7 @@ function parseSarifDocument(parsed, repoRoot = null) {
           line,
           message,
           cwe,
-          ...(cves.length > 0 ? { cves } : { cves: [] }),
+          _cveSet: new Set(cves),
           tool: toolName,
           variantsCollapsed: 1,
         });
@@ -1406,6 +1420,7 @@ function parseSarifDocument(parsed, repoRoot = null) {
   }
 
   const findings = [...dedup.values()].map((item) => {
+    const sortedCves = [...item._cveSet].sort();
     const out = {
       source: item.source,
       ruleId: item.ruleId,
@@ -1415,7 +1430,7 @@ function parseSarifDocument(parsed, repoRoot = null) {
       message: item.message,
       cwe: item.cwe,
       tool: item.tool,
-      ...(item.cves.length > 0 ? { cves: item.cves } : {}),
+      ...(sortedCves.length > 0 ? { cves: sortedCves } : {}),
       ...(item.variantsCollapsed > 1 ? { variantsCollapsed: item.variantsCollapsed } : {}),
     };
     return out;
@@ -1459,8 +1474,8 @@ function parsePackageLock(rawText) {
   let parsed;
   try {
     parsed = JSON.parse(rawText);
-  } catch (err) {
-    throw new Error(`Invalid JSON in package-lock.json: ${err.message}`);
+  } catch {
+    throw new Error('Invalid JSON in package-lock.json');
   }
   if (!isPlainObject(parsed)) {
     throw new Error('Expected JSON object in package-lock.json');
@@ -1875,8 +1890,8 @@ function loadOsvAdvisoryIndex(env = process.env) {
         let rec;
         try {
           rec = JSON.parse(line);
-        } catch (err) {
-          throw new Error(`Invalid JSONL in ${DATASET_OSV_RUSTSEC}/${file.relPath}: ${err.message}`);
+        } catch {
+          throw new Error(`Invalid JSONL in ${DATASET_OSV_RUSTSEC}/${file.relPath}`);
         }
         indexAdvisoryRecord(rec, byPkg);
         recordCount += 1;
@@ -1888,8 +1903,8 @@ function loadOsvAdvisoryIndex(env = process.env) {
     let parsed;
     try {
       parsed = JSON.parse(file.text);
-    } catch (err) {
-      throw new Error(`Invalid JSON in ${DATASET_OSV_RUSTSEC}/${file.relPath}: ${err.message}`);
+    } catch {
+      throw new Error(`Invalid JSON in ${DATASET_OSV_RUSTSEC}/${file.relPath}`);
     }
 
     if (Array.isArray(parsed)) {
@@ -1936,7 +1951,10 @@ function loadOsvAdvisoryIndex(env = process.env) {
 function readProjectConfigSafe(repoRoot, env) {
   const cfgPath = path.join(repoRoot, '.neckbeard.json');
   assertNoAncestorSymlinks(cfgPath, '.neckbeard.json', repoRoot);
-  assertNotSymlinkIfExists(cfgPath, '.neckbeard.json');
+  const st = assertNotSymlinkIfExists(cfgPath, '.neckbeard.json');
+  if (st && !st.isFile()) {
+    throw new Error('Refusing non-regular file at .neckbeard.json');
+  }
   return readProjectConfig(repoRoot, env);
 }
 
@@ -1987,8 +2005,8 @@ function runSarifBridge(sarifPathInput, repoRoot, opts = {}, deps = {}) {
   let parsedSarif;
   try {
     parsedSarif = JSON.parse(rawSarif);
-  } catch (err) {
-    throw new Error(`Invalid SARIF JSON: ${err.message}`);
+  } catch {
+    throw new Error('Invalid SARIF JSON');
   }
 
   const sarif = parseSarifDocument(parsedSarif, resolvedRoot);

@@ -130,6 +130,87 @@ test('crew-persona.json matches §4.5 locked schema, skills directory, and packa
     'crew-persona.json installerTargets.harnesses must have exact parity with SUPPORTED_HARNESSES'
   );
 
+  const expectedTooling = {
+    engine: [
+      'engine/perf-bench.js',
+      'engine/risk-diff.js',
+      'engine/sarif-osv.js',
+      'engine/foundry-bridge.js',
+      'engine/mcp-adapter.js',
+      'engine/gate-scan.js',
+    ],
+    toolInstaller: 'scripts/install-tools.js',
+    datasets: ['osv-rustsec', 'cisa-kev-epss'],
+    foundryBuiltins: ['ast-grep', 'hyperfine', 'oha', 'shellcheck', 'gitleaks', 'semgrep'],
+  };
+  assert.deepStrictEqual(persona.tooling, expectedTooling);
+  assert.deepStrictEqual(validated.descriptor.tooling, expectedTooling);
+  for (const relPath of [...validated.descriptor.tooling.engine, validated.descriptor.tooling.toolInstaller]) {
+    assert.strictEqual(fs.existsSync(p(relPath)), true, `tooling path ${relPath} must exist in repo`);
+  }
+
+  // Optional tooling omitted remains valid and does not fabricate a tooling field
+  const withoutTooling = { ...persona };
+  delete withoutTooling.tooling;
+  const validatedWithout = validatePersonaDescriptor(withoutTooling);
+  assert.strictEqual(validatedWithout.valid, true, validatedWithout.reason);
+  assert.strictEqual('tooling' in validatedWithout.descriptor, false);
+
+  // Hostile tooling paths, URLs, control chars, invalid slugs, oversized arrays, and unknown keys must fail closed
+  const hostilePaths = [
+    '../etc/passwd',
+    'engine/../secret.js',
+    '/etc/passwd',
+    '/opt/evil/tool.js',
+    'C:\\Windows\\System32\\cmd.exe',
+    'C:/evil/tool.js',
+    'https://evil.example/install.js',
+    'file:///etc/passwd',
+    '~/evil.js',
+    'engine/evil\x00.js',
+    'engine/evil\n.js',
+    './engine/perf-bench.js',
+    'engine\\perf-bench.js',
+  ];
+  for (const badPath of hostilePaths) {
+    const badEngine = validatePersonaDescriptor({
+      ...persona,
+      tooling: { ...expectedTooling, engine: [badPath] },
+    });
+    assert.strictEqual(badEngine.valid, false, `tooling.engine must reject hostile path "${badPath}"`);
+
+    const badInstaller = validatePersonaDescriptor({
+      ...persona,
+      tooling: { ...expectedTooling, toolInstaller: badPath },
+    });
+    assert.strictEqual(badInstaller.valid, false, `tooling.toolInstaller must reject hostile path "${badPath}"`);
+  }
+
+  for (const badTooling of [
+    null,
+    [],
+    'scripts/install-tools.js',
+    { ...expectedTooling, extraKey: 'nope' },
+    { ...expectedTooling, datasets: ['UpperCase'] },
+    { ...expectedTooling, datasets: ['../escape'] },
+    { ...expectedTooling, foundryBuiltins: ['trailing-'] },
+    { ...expectedTooling, foundryBuiltins: Array.from({ length: 33 }, (_, i) => `tool-${i}`) },
+    { ...expectedTooling, engine: Array.from({ length: 33 }, (_, i) => `engine/m-${i}.js`) },
+  ]) {
+    const res = validatePersonaDescriptor({ ...persona, tooling: badTooling });
+    assert.strictEqual(res.valid, false, `validatePersonaDescriptor must reject malformed tooling: ${JSON.stringify(badTooling)}`);
+  }
+
+  const protoPoisonJson = JSON.stringify(withoutTooling).replace(
+    /\}$/,
+    ',"tooling":{"__proto__":{"polluted":true}}}'
+  );
+  assert.strictEqual(
+    validatePersonaDescriptor(protoPoisonJson, { fromRegistry: true }).valid,
+    false,
+    'validatePersonaDescriptor must reject __proto__ key inside tooling JSON'
+  );
+
   const actualSkills = fs
     .readdirSync(p('skills'), { withFileTypes: true })
     .filter((d) => d.isDirectory() && fs.existsSync(path.join(p('skills'), d.name, 'SKILL.md')))

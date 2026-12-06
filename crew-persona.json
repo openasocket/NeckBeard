@@ -43,5 +43,28 @@
     "flag": "--harness",
     "format": "csv",
     "harnesses": ["claude", "codex", "copilot", "cursor", "grok", "antigravity", "gemini", "pi", "opencode"]
+  },
+  "tooling": {
+    "engine": [
+      "engine/perf-bench.js",
+      "engine/risk-diff.js",
+      "engine/sarif-osv.js",
+      "engine/foundry-bridge.js",
+      "engine/mcp-adapter.js",
+      "engine/gate-scan.js"
+    ],
+    "toolInstaller": "scripts/install-tools.js",
+    "datasets": [
+      "osv-rustsec",
+      "cisa-kev-epss"
+    ],
+    "foundryBuiltins": [
+      "ast-grep",
+      "hyperfine",
+      "oha",
+      "shellcheck",
+      "gitleaks",
+      "semgrep"
+    ]
   }
 }

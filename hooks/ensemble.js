@@ -109,6 +109,13 @@ const RESERVED_PERSONA_IDS = new Set(['crew', 'ai-audit', 'maestro', 'all', 'coo
 const MAX_DESCRIPTOR_BYTES = 32768;
 const MAX_REGISTRY_FILES = 256;
 const NON_CORE_MIN_PRIORITY = 200;
+const MAX_TOOLING_ITEMS = 32;
+const MAX_TOOLING_PATH_LEN = 160;
+const TOOLING_ALLOWED_KEYS = new Set(['engine', 'toolInstaller', 'datasets', 'foundryBuiltins']);
+const TOOLING_PATH_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+const TOOLING_SLUG_RE = /^[a-z][a-z0-9-]{0,63}$/;
+const TOOLING_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const TOOLING_SCHEME_OR_DRIVE_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
 // Fail-closed descriptor text guard (rejects secrets, URLs, internal hosts, IPs, emails, local paths).
 const UNSAFE_DESCRIPTOR_RE =
@@ -186,6 +193,115 @@ function comparePeers(a, b) {
   return a.id.localeCompare(b.id);
 }
 
+function isSafeToolingRelPath(value) {
+  if (typeof value !== 'string') return false;
+  if (value.length === 0 || value.length > MAX_TOOLING_PATH_LEN) return false;
+  if (value !== value.trim()) return false;
+  if (TOOLING_CONTROL_RE.test(value)) return false;
+  if (UNSAFE_DESCRIPTOR_RE.test(value)) return false;
+  if (value.startsWith('/') || value.startsWith('\\') || value.startsWith('~')) return false;
+  if (value.includes('\\') || value.includes('..') || value.includes('://')) return false;
+  if (TOOLING_SCHEME_OR_DRIVE_RE.test(value)) return false;
+  if (path.isAbsolute(value) || path.win32.isAbsolute(value)) return false;
+  const segments = value.split('/');
+  if (segments.length === 0 || segments.length > 16) return false;
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || !TOOLING_PATH_SEGMENT_RE.test(seg)) {
+      return false;
+    }
+  }
+  if (path.posix.normalize(value) !== value) return false;
+  return true;
+}
+
+function isSafeToolingSlug(value) {
+  if (typeof value !== 'string') return false;
+  if (TOOLING_CONTROL_RE.test(value)) return false;
+  if (UNSAFE_DESCRIPTOR_RE.test(value)) return false;
+  if (!TOOLING_SLUG_RE.test(value) || value.endsWith('-')) return false;
+  return true;
+}
+
+function validateToolingMetadata(rawTooling) {
+  if (!rawTooling || typeof rawTooling !== 'object' || Array.isArray(rawTooling)) {
+    return { valid: false, reason: 'tooling must be a JSON object' };
+  }
+  const proto = Object.getPrototypeOf(rawTooling);
+  if (proto !== Object.prototype && proto !== null) {
+    return { valid: false, reason: 'tooling must be a plain JSON object' };
+  }
+  if (Object.getOwnPropertySymbols(rawTooling).length > 0) {
+    return { valid: false, reason: 'tooling must not contain symbol keys' };
+  }
+  for (const key of Object.keys(rawTooling)) {
+    if (!TOOLING_ALLOWED_KEYS.has(key)) {
+      return { valid: false, reason: `tooling contains unsupported key "${key}"` };
+    }
+  }
+
+  const validated = {};
+
+  if (Object.prototype.hasOwnProperty.call(rawTooling, 'engine')) {
+    if (!Array.isArray(rawTooling.engine)) {
+      return { valid: false, reason: 'tooling.engine must be an array' };
+    }
+    if (rawTooling.engine.length > MAX_TOOLING_ITEMS) {
+      return { valid: false, reason: `tooling.engine exceeds ${MAX_TOOLING_ITEMS} entries` };
+    }
+    const enginePaths = [];
+    for (const item of rawTooling.engine) {
+      if (!isSafeToolingRelPath(item)) {
+        return { valid: false, reason: 'tooling.engine contains an invalid or unsafe path' };
+      }
+      enginePaths.push(item);
+    }
+    validated.engine = enginePaths;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawTooling, 'toolInstaller')) {
+    if (!isSafeToolingRelPath(rawTooling.toolInstaller)) {
+      return { valid: false, reason: 'tooling.toolInstaller must be a safe repo-relative path' };
+    }
+    validated.toolInstaller = rawTooling.toolInstaller;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawTooling, 'datasets')) {
+    if (!Array.isArray(rawTooling.datasets)) {
+      return { valid: false, reason: 'tooling.datasets must be an array' };
+    }
+    if (rawTooling.datasets.length > MAX_TOOLING_ITEMS) {
+      return { valid: false, reason: `tooling.datasets exceeds ${MAX_TOOLING_ITEMS} entries` };
+    }
+    const datasets = [];
+    for (const item of rawTooling.datasets) {
+      if (!isSafeToolingSlug(item)) {
+        return { valid: false, reason: 'tooling.datasets contains an invalid slug' };
+      }
+      datasets.push(item);
+    }
+    validated.datasets = datasets;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(rawTooling, 'foundryBuiltins')) {
+    if (!Array.isArray(rawTooling.foundryBuiltins)) {
+      return { valid: false, reason: 'tooling.foundryBuiltins must be an array' };
+    }
+    if (rawTooling.foundryBuiltins.length > MAX_TOOLING_ITEMS) {
+      return { valid: false, reason: `tooling.foundryBuiltins exceeds ${MAX_TOOLING_ITEMS} entries` };
+    }
+    const foundryBuiltins = [];
+    for (const item of rawTooling.foundryBuiltins) {
+      if (!isSafeToolingSlug(item)) {
+        return { valid: false, reason: 'tooling.foundryBuiltins contains an invalid slug' };
+      }
+      foundryBuiltins.push(item);
+    }
+    validated.foundryBuiltins = foundryBuiltins;
+  }
+
+  return { valid: true, tooling: validated };
+}
+
 // Validates and normalizes a §4.5 crew-persona.json descriptor with anti-hijack clamping.
 function validatePersonaDescriptor(rawOrObj, opts = {}) {
   let rawText = '';
@@ -259,6 +375,15 @@ function validatePersonaDescriptor(rawOrObj, opts = {}) {
     pipelinePriority = Math.max(NON_CORE_MIN_PRIORITY, candidate);
   }
 
+  let validatedTooling;
+  if (Object.prototype.hasOwnProperty.call(parsed, 'tooling') && parsed.tooling !== undefined) {
+    const toolingCheck = validateToolingMetadata(parsed.tooling);
+    if (!toolingCheck.valid) {
+      return { valid: false, reason: toolingCheck.reason };
+    }
+    validatedTooling = toolingCheck.tooling;
+  }
+
   const descriptor = {
     schemaVersion: 1,
     id,
@@ -279,6 +404,10 @@ function validatePersonaDescriptor(rawOrObj, opts = {}) {
     installerScript: typeof parsed.installerScript === 'string' ? parsed.installerScript.trim().slice(0, 128) : '',
     source: opts.fromRegistry ? 'registry' : 'manifest',
   };
+
+  if (validatedTooling !== undefined) {
+    descriptor.tooling = validatedTooling;
+  }
 
   return { valid: true, descriptor };
 }

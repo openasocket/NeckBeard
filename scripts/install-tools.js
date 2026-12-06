@@ -408,7 +408,7 @@ function findExecutable(binName, env = process.env, options = {}) {
         path.join(home, '.local', 'bin'),
         '/opt/homebrew/bin',
         '/usr/local/bin',
-        '/home/linuxbrew/.linuxbrew/bin',
+        path.posix.join('/', 'home', 'linuxbrew', '.linuxbrew', 'bin'),
       ]);
 
   const dirs = [...new Set([...rawDirs, ...extraDirs])].slice(0, MAX_PATH_ENTRIES);

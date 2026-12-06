@@ -137,6 +137,34 @@ Loads [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) and [`.cursor-p
 
 Copy `AGENTS.md` into the root of a project whose host does not load this plugin. Windsurf and Kiro do not read `AGENTS.md` unless their own rules file includes it (for example, reference `@AGENTS.md` from `.windsurf/rules/` or `.kiro/steering/`).
 
+## Optional Local CLI Tools, Engines & Offline Datasets
+
+`scripts/install-all.js` syncs `engine/` to every supported harness but **never** auto-installs third-party CLI binaries. To inspect or install optional local tools (`bench`: `hyperfine`, `oha`, `k6`; `lint`: `ast-grep`, `shellcheck`, `biome`, `ruff`; `rust`: `cargo-mutants`, `cargo-audit`, `cargo-deny`; `profile`: `samply`, `inferno`), run [`scripts/install-tools.js`](scripts/install-tools.js) explicitly:
+
+```bash
+# Check installed vs. missing tools without mutating anything (alias: npm run check:tools)
+node scripts/install-tools.js --check --json
+
+# Preview exact cross-platform install commands without executing them
+node scripts/install-tools.js --dry-run --category all --json
+
+# Install selected categories interactively (use --no-sudo on Linux to skip root managers)
+node scripts/install-tools.js --category bench,lint
+node scripts/install-tools.js --category lint,rust --no-sudo
+
+# Check Crew Foundry allowlist & offline dataset readiness (alias: npm run tools:doctor)
+node engine/foundry-bridge.js --doctor --json
+```
+
+For offline/enclave CVE & exploit-priority checks (`node engine/sarif-osv.js --cve . --json`), populate SHA-256-verified datasets under `$CREW_CONFIG_DIR/datasets/` while online:
+
+```bash
+crew datasets sync --dataset osv-rustsec
+crew datasets sync --dataset cisa-kev-epss
+```
+
+Full reference for all 6 engines (`perf-bench.js`, `risk-diff.js`, `sarif-osv.js`, `foundry-bridge.js`, `gate-scan.js`, `mcp-adapter.js`), `crew-persona.json` `"tooling"` metadata, and standby context-cost budgets: **[Local Tooling, Deterministic Engines & Offline Datasets](docs/local-tooling-and-engines.md)**.
+
 ## Configuration & Environment Variables
 
 No configuration file is required. Optional environment variables and user config:
@@ -159,7 +187,8 @@ No configuration file is required. Optional environment variables and user confi
 | `CREW_ACTIVE_PERSONA` / `CREW_SOLO_PERSONA` | unset | Activates only the named persona (`neckbeard`); `CREW_SOLO_PERSONA=neckbeard` also disables multi-peer ensemble detection. |
 | `CREW_SESSION_STATE_DIR` | `$CREW_CONFIG_DIR/session-state` or `$TMPDIR/crew-sessions-<uid>` | Overrides the directory storing shared Crew session activation state (`hooks/activation.js`). |
 | `CREW_HARNESS` | auto-detected | Explicitly scopes Layer 2 harness detection in `hooks/ensemble.js` (`claude`, `codex`, `copilot`, `cursor`, `grok`, `antigravity`, `gemini`, `pi`, `opencode`, `crew`). |
-| `CREW_CONFIG_DIR` | `~/.config/crew` | Overrides the Crew Registry & 3-Tier Memory root (`registry/personas/neckbeard.json`, `registry/presence.jsonl`, `memory/`, `enclaves/`). |
+| `CREW_CONFIG_DIR` | `~/.config/crew` | Overrides the Crew Registry, 3-Tier Memory, and offline dataset root (`registry/personas/neckbeard.json`, `registry/presence.jsonl`, `memory/`, `enclaves/`, `datasets/osv-rustsec/`, `datasets/cisa-kev-epss/`). |
+| `CREW_ENCLAVE` | unset (`0`) | Set to `1` to enforce enclave mode across local engines: blocks non-loopback benchmark URLs (`engine/perf-bench.js`, `engine/foundry-bridge.js`), remote `semgrep` configs, and all external MCP connectors (`engine/mcp-adapter.js`). |
 | `CREW_ANTIGRAVITY_MODE` | `skills` | Antigravity CLI plugin mode (`skills` for 1x quota mode disabling installed `agents/`, or `agents` for 4x custom plugin agents). |
 | `CREW_SLOPTIMIZE_MODE` | `auto` | Tri-state SlopTimize (`st`) policy (`auto`, `enabled`, `disabled`); inherited by `scripts/install-all.js` and standalone hooks. |
 | `CREW_SLOPTIMIZE_PROMPT` | unset | Optional absolute path to a `.md` SlopTimize prompt guide for lazy-loading when `st` is active. |

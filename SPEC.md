@@ -12,7 +12,7 @@ NeckBeard enforces three non-negotiable engineering gates (**`Safe`**, **`Fast@L
 
 ```text
 NeckBeard/
-├── crew-persona.json                  # §4.5 self-describing persona manifest (schemaVersion: 1, 9 harnesses)
+├── crew-persona.json                  # §4.5 self-describing persona manifest (schemaVersion: 1, 9 harnesses, optional tooling metadata)
 ├── AGENTS.md                          # <= 110 line core ruleset (byte-identical to skills/neckbeard/SKILL.md body)
 ├── SPEC.md                            # This engineering specification
 ├── README.md                          # Product documentation, gates, badges, brand assets, install guide
@@ -40,7 +40,14 @@ NeckBeard/
 │   └── neckbeard.mdc                  # Cursor lazy rule (alwaysApply: false)
 ├── agents/                            # Subagent definitions (neckbeard.md, neckbeard-reviewer.md)
 ├── assets/                            # Brand SVGs (badge.svg, seal.svg — packaged) & PNGs (repo docs only)
-├── docs/                              # crew-protocol.md & agent-portability.md
+├── docs/                              # crew-protocol.md, agent-portability.md & local-tooling-and-engines.md
+├── engine/
+│   ├── perf-bench.js                  # Local hyperfine/oha/k6 benchmarks, .neckbeard.json baselines & .local/ profiles (<= 8 KiB stdout)
+│   ├── risk-diff.js                   # Deterministic /neckbeard-debt deferral scanner & /neckbeard-review boundary-diff / INV-LLM-06 gate
+│   ├── sarif-osv.js                   # Zero-network TinFoil SARIF v2.1.0 bridge & offline SHA-256 OSV/RustSec + CISA KEV/EPSS checker
+│   ├── foundry-bridge.js              # Crew Foundry 6-tool static allowlist bridge + local PATH fallback & --doctor probe
+│   ├── gate-scan.js                   # Structural Safe / Fast@Load gate & --variant scanner (ast-grep/shellcheck or pure-Node fallback)
+│   └── mcp-adapter.js                 # Optional read-only MCP templates, INV-16 validator, untrusted data fencer & safe CDP argv helper
 ├── lib/
 │   └── fs-safe.js                     # Fail-closed symlink rejection, bounded reads, atomic no-follow writes, Win cmd safety
 ├── skills/
@@ -74,7 +81,8 @@ NeckBeard/
 │   ├── band-import.js                 # Local telemetry aggregator & self-contained HTML Command Center
 │   └── band/                          # Claude Code AbovePrompt HUD TypeScript modules (analyzer, dashboard, register, types)
 ├── scripts/
-│   ├── install-all.js                 # 9-harness installer + atomic §4.5 drop-in presence registration
+│   ├── install-all.js                 # 9-harness installer + atomic §4.5 drop-in presence registration (syncs engine/, never auto-installs CLIs)
+│   ├── install-tools.js               # Opt-in macOS/Linux/Windows safe CLI installer (12 tools across bench/lint/rust/profile, <= 8 KiB JSON)
 │   ├── antigravity-mode.js            # Reversible Antigravity 1x skills vs 4x agents mode & ~/.gemini/GEMINI.md rule sync
 │   ├── codex-config.js                # Codex TOML config migration helper
 │   └── cursor-sync.js                 # Cursor plugin, staged skill swap, agents, rules & hooks.json sync
@@ -82,13 +90,20 @@ NeckBeard/
     ├── activation.test.js             # Standalone standby, one-shot, /crew on|off & subagent scoping tests
     ├── antigravity-mode.test.js       # Antigravity 1x skills vs 4x agents mode & GEMINI.md rule tests
     ├── audit-plan.test.js             # Audit chunking, coverage verification & --security focus tests
+    ├── context-budget.test.js         # Standby context-cost (<= 140B desc, <= 24 KiB cap, 0B hooks) & tooling-hygiene guardrails
     ├── cursor.test.js                 # Cursor manifest, hook adapter & sync hardening tests
+    ├── foundry-mcp.test.js            # Crew Foundry allowlist, enclave blocks, INV-16 MCP validation, fencing & safe CDP args tests
     ├── fs-safe.test.js                # Symlink rejection, bounded reads, atomic writes & Win cmd safety tests
+    ├── gate-scan.test.js              # Structural Safe / Fast@Load rules & --variant search tests
     ├── harness-targeting.test.js      # --harness filtering & SUPPORTED_HARNESSES parity tests
     ├── hooks.test.js                  # Hermetic unit & hostile-vector security tests
+    ├── install-tools.test.js          # Cross-platform --check/--dry-run/--no-sudo, env scrubbing & security tests
     ├── installer-hardening.test.js    # Installer symlink rejection, TOML merge & filtered copy tests
+    ├── perf-bench.test.js             # Benchmark parsing, .neckbeard.json baselines, regression gates & enclave loopback tests
     ├── portable.test.js               # Manifest parity, schema, ruleset, SVG XML, allowlist & doc hygiene tests
     ├── rerun-plan.test.js             # Prior-audit mitigation scoring & receipt tests
+    ├── risk-diff.test.js              # Debt marker classification, boundary-diff & INV-LLM-06 filesOutOfScope tests
+    ├── sarif-osv.test.js              # SARIF v2.1.0 bridge, SHA-256 dataset verification & offline KEV/EPSS CVE tests
     └── tooling.test.js                # SlopTimize & RustyGraphify tri-state policy tests
 ```
 
@@ -97,7 +112,7 @@ NeckBeard/
 ## 3. Mandatory Architectural & Security Contracts
 
 ### 3.1 Dynamic Self-Describing Persona & Drop-In Registry (§4.5)
-- **`crew-persona.json`** declares `schemaVersion: 1`, `id: "neckbeard"`, `handle: "NeckBeard"`, `kind: "universal"`, `squad: "build"`, `pipelinePriority: 40`, `storeFile: ".neckbeard.json"`, `wireEnvelope: "[NECKBEARD-DONE]"`, `themePosture: "dark-only"`, `gates: ["Safe","Fast@Load","Done"]`, `memoryNamespace: "memory/agents/neckbeard"`, `enclaveAware: true`, `installerScript: "scripts/install-all.js"`, and `installerTargets` (`schemaVersion: 1`, `flag: "--harness"`, `format: "csv"`, 9-harness allowlist matching `SUPPORTED_HARNESSES`).
+- **`crew-persona.json`** declares `schemaVersion: 1`, `id: "neckbeard"`, `handle: "NeckBeard"`, `kind: "universal"`, `squad: "build"`, `pipelinePriority: 40`, `storeFile: ".neckbeard.json"`, `wireEnvelope: "[NECKBEARD-DONE]"`, `themePosture: "dark-only"`, `gates: ["Safe","Fast@Load","Done"]`, `memoryNamespace: "memory/agents/neckbeard"`, `enclaveAware: true`, `installerScript: "scripts/install-all.js"`, `installerTargets` (`schemaVersion: 1`, `flag: "--harness"`, `format: "csv"`, 9-harness allowlist matching `SUPPORTED_HARNESSES`), and optional `tooling` auto-discovery metadata (`engine[]`, `toolInstaller`, `datasets[]`, `foundryBuiltins[]` — validated fail-closed by `validatePersonaDescriptor` in `hooks/ensemble.js` for repo-relative forward-slash paths, bounded arrays `<= 32`, strict lowercase slugs, and prototype-pollution rejection).
 - **`scripts/install-all.js`** validates `crew-persona.json`, strips `installerTargets` before writing drop-in JSON (so strict Rust `#[serde(deny_unknown_fields)]` consumers accept it cleanly), and unless `--dry-run`, atomically writes (tmp + rename via `lib/fs-safe.js`) ONLY `$CREW_CONFIG_DIR/registry/personas/neckbeard.json` and appends one `< 4096B` LF-only presence event to `$CREW_CONFIG_DIR/registry/presence.jsonl`. On `--dry-run`, logs the target path without touching disk.
 - **`hooks/ensemble.js`** reads valid `*.json` descriptors from `$CREW_CONFIG_DIR/registry/personas/` merged with the built-in 13-persona fallback (`headhoncho:10 .. dealmaker:130`), scopes plugin-directory scans to the active harness via Layer 2 `detectHarness`, enforces anti-hijack invariants (rejects symlinks, files `> 32768` bytes, invalid JSON, invalid `id` `!/^[a-z][a-z0-9-]{1,47}$/`, `storeFile !== "." + id + ".json"`, and secrets/URLs/local paths; clamps any non-core/unsigned descriptor `pipelinePriority < 200` to `200`), and sorts deterministically by `(pipelinePriority ASC, id ASC)`.
 
@@ -130,12 +145,17 @@ At **both `full` and `paranoid`** levels (`EL-04` parity; off at `lite`/`off` or
 - **Worktree Autopilot & Bounded Cross-Family Review (`INV-LLM-06`, `INV-LLM-07`):** Unattended Autopilot runs strictly inside isolated worktrees with dedicated `CREW_PORT_BASE`, `CREW_DB_PATH`, and `CREW_TMP_DIR` allocations while respecting `[PROPELLERHEAD-SPEC]` `filesOutOfScope` fences. Recommend cross-model-family `neckbeard-reviewer` / `EdgeLord` review whenever `>= 2` model families exist and halt builder↔reviewer loops at max 3 rounds for escalation.
 - **Git Commits & Releases Policy:** Every git commit requires a clear subject line, a concise bulleted body (changes + verification; never bare 1-line commits), and one single-line `Crew:` trailer (`Crew: NeckBeard <https://thecrewis.here/neckbeard>`, `(<short-skill>)`, or `plan.gitTrailer`; skipped only if `CREW_GIT_TRAILERS=0` or `"gitTrailers": false`). Every tag / GitHub Release requires explicit written Markdown `--notes` / `--notes-file` (`## What's Changed`, highlights, commits, verification, and `**Full Changelog**` compare link); never rely on bare `gh release create --generate-notes`.
 
+### 3.6 On-Demand Local Engines, Offline Datasets & Standby Context-Cost Guardrails
+- **Six Deterministic Engines (`engine/*.js`):** `perf-bench.js` (`hyperfine`/`oha`/`k6`, sanitized `.neckbeard.json` `benchmarks` baselines, `.local/` raw profiles, loopback default + enclave refusal), `risk-diff.js` (`--debt` classifier + `--boundary-diff` & `INV-LLM-06` `filesOutOfScope` gate), `sarif-osv.js` (zero-network TinFoil SARIF v2.1.0 bridge + offline SHA-256-verified `$CREW_CONFIG_DIR/datasets/{osv-rustsec,cisa-kev-epss}` checker), `foundry-bridge.js` (6-tool static allowlist `ast-grep`/`sg`, `hyperfine`, `oha`, `shellcheck`, `gitleaks`, `semgrep` + direct `PATH` fallback), `gate-scan.js` (structural `Safe`/`Fast@Load` & `--variant` scanner with pure-Node fallback), and `mcp-adapter.js` (4 read-only templates, `INV-16` env-var-only auth, `<untrusted_external_human_data>` fencer, enclave hard-block, and safe headless Chrome/CDP argv builder with `--use-mock-keychain` and `--password-store=basic`).
+- **Opt-In Local CLI Installer (`scripts/install-tools.js`):** Explicit user-run installer (`--check`, `--list`, `--dry-run`, `--category`, `--tools`, `--platform`, `--no-sudo`, `--json`) for 12 optional tools across macOS/Linux/Windows. Never invoked automatically by hooks, `scripts/install-all.js`, or engines.
+- **Standby Context-Cost & Execution Hygiene (`test/context-budget.test.js`):** Every `skills/*/SKILL.md` keeps a single-line `description <= 140` UTF-8 bytes, `disable-model-invocation: true`, and sibling `agents/openai.yaml` (`policy.allow_implicit_invocation: false`); every file in `skills/`, `agents/`, `rules/`, and `AGENTS.md` stays `<= 24 KiB` with zero embedded `> 4 KiB` dataset blobs; standby hooks emit `0` bytes; every engine and `scripts/install-tools.js` caps stdout at `<= 8 KiB` compact JSON, uses `shell: false`, scrubbed child env, zero `curl | sh`/`wget | sh`, and zero hardcoded local paths. Full reference: [`docs/local-tooling-and-engines.md`](docs/local-tooling-and-engines.md).
+
 ---
 
 ## 4. Verification & Acceptance Criteria
 
-1. `npm test` runs `node --test test/*.test.js` (`97` tests across `11` suites) with zero external dependencies and 100% pass rate on Node `>= 18`.
-2. `.github/workflows/ci.yml` passes on Node 20 and Node 22 with SHA-pinned actions and an automated `npm pack --dry-run` allowlist check confirming PNGs, `test/`, workflows, and local state are excluded.
-3. `node scripts/install-all.js --dry-run` exits `0` without writing to disk.
-4. Hermetic tests prove `crew-persona.json` 9-harness parity, atomic registration + `--dry-run`, 14th synthetic persona discovery & sibling-store blocking (including `.tinfoil.json`), anti-hijack priority clamping & `.crew.json` rejection, standalone silent standby + one-shot activation, Antigravity 1×/4× mode switching, Cursor v1 hook enforcement, `lib/fs-safe.js` symlink rejection, EL-04 guard parity + hostile guard vectors (`aiM`, `aiU`, `sib`, `uEs`, `b64`, DLP, `.innerHTML`, `apply_patch`), 3-Tier Memory compartment isolation & anti-poisoning, and solo empty `session-start.js` stdout `<= 1,100` tokens.
+1. `npm test` runs `node --test test/*.test.js` (`129` tests across `18` suites) with zero external dependencies and 100% pass rate on Node `>= 18`.
+2. `.github/workflows/ci.yml` passes on Node 20 and Node 22 with SHA-pinned actions and an automated `npm pack --dry-run` allowlist check confirming `engine/` is packaged while PNGs, `test/`, workflows, and local state are excluded.
+3. `node scripts/install-all.js --dry-run` and `node scripts/install-tools.js --dry-run --category all --json` exit `0` without writing to disk.
+4. Hermetic tests prove `crew-persona.json` 9-harness & `"tooling"` auto-discovery parity, atomic registration + `--dry-run`, 14th synthetic persona discovery & sibling-store blocking (including `.tinfoil.json`), anti-hijack priority clamping & `.crew.json` rejection, standalone silent standby + one-shot activation, standby context-cost & tooling-hygiene invariants (`test/context-budget.test.js`), all 6 local engines (`engine/*.js`), Antigravity 1×/4× mode switching, Cursor v1 hook enforcement, `lib/fs-safe.js` symlink rejection, EL-04 guard parity + hostile guard vectors (`aiM`, `aiU`, `sib`, `uEs`, `b64`, DLP, `.innerHTML`, `apply_patch`), 3-Tier Memory compartment isolation & anti-poisoning, and solo empty `session-start.js` stdout `<= 1,100` tokens.
 5. Zero local paths or secrets in any tracked file.

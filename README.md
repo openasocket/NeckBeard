@@ -105,6 +105,22 @@ In hook-enabled hosts (Claude Code, Cursor, Pi/Oh My Pi), invoke commands with `
 - `/neckbeard band [on|off|import|board]` — Toggle the Claude Code `AbovePrompt` HUD, run background telemetry import, or build/open the local HTML board.
 - `/crew on|off|status` — Enable lazy relevance-gated Crew Universe mode across installed personas, return all personas to standby, or inspect Crew status.
 
+### On-Demand Local Engines & Opt-In Tooling
+
+NeckBeard ships six zero-dependency local engines under `engine/` plus an opt-in cross-platform CLI installer at [`scripts/install-tools.js`](scripts/install-tools.js). Every engine runs strictly on demand (**`0` bytes** in standby, **`<= 8 KiB`** compact JSON stdout with overflow written to `.local/` or `--out`, zero `shell: true`, never auto-installs tools):
+
+| Command / Script | npm Alias | Purpose |
+|---|---|---|
+| `node engine/perf-bench.js --tool <hyperfine\|oha\|k6> --target <slug> [--record\|--compare]` | `npm run bench -- ...` | Deterministic `Fast@Load` benchmarking, `.neckbeard.json` baselines, and regression gating (loopback-only by default; enclave-safe). |
+| `node engine/risk-diff.js --debt [repo] \| --boundary-diff [repo]` | `npm run audit:debt` | Deterministic `/neckbeard-debt` deferral classifier (`illegal-deferral`, `expired-load-trigger`, `unrecorded-decision`) and `/neckbeard-review` trust-boundary diff + `INV-LLM-06` `filesOutOfScope` gate. |
+| `node engine/sarif-osv.js --sarif <file> \| --cve [repo]` | `npm run audit:cve` | Zero-network TinFoil SARIF v2.1.0 remediation bridge and offline SHA-256-verified `$CREW_CONFIG_DIR/datasets/` (`osv-rustsec`, `cisa-kev-epss`) CVE checker. |
+| `node engine/foundry-bridge.js --doctor \| --tool <name>` | `npm run tools:doctor` | Crew Foundry static allowlist (`ast-grep`/`sg`, `hyperfine`, `oha`, `shellcheck`, `gitleaks`, `semgrep`) + direct `PATH` fallback and doctor probe. |
+| `node engine/gate-scan.js [--scope <path>] [--variant <pattern>]` | `npm run gate:scan` | Structural `Safe` / `Fast@Load` scanner and exhaustive repo-wide `--variant` search (`ast-grep`/`shellcheck` or bounded pure-Node fallback). |
+| `node engine/mcp-adapter.js --list-templates \| --validate \| --fence \| --cdp-args` | — | Optional read-only MCP templates (`github`, `linear`, `sentry`, `prometheus`), `INV-16` env-var-only validator, `<untrusted_external_human_data>` fencer, enclave hard-block, and safe headless Chrome/CDP argv helper. |
+| `node scripts/install-tools.js --check \| --dry-run \| --category <csv>` | `npm run check:tools` / `npm run install:tools` | Opt-in macOS/Linux/Windows installer for 12 optional CLI tools (`bench`, `lint`, `rust`, `profile`) with `--no-sudo` support. |
+
+Full engine flags, schemas, offline dataset layout, and standby context-cost budgets: **[`docs/local-tooling-and-engines.md`](docs/local-tooling-and-engines.md)**.
+
 ---
 
 ## Project Load Default, Trust-Boundary Map & Sharing (`.neckbeard.json`)
@@ -190,7 +206,7 @@ Installer flags:
 - `--keep-ponytail` — Keep legacy `ponytail@ponytail` enabled alongside NeckBeard.
 - `--json` — Emit machine-readable JSON output.
 
-The installer uses **atomic filtered copies** (`lib/fs-safe.js`): zero symlinks are created, any planted symlink target or ancestor symlink fails closed, and PNGs/workflows/tests are excluded from plugin caches.
+The installer uses **atomic filtered copies** (`lib/fs-safe.js`): zero symlinks are created, any planted symlink target or ancestor symlink fails closed, `engine/` is synced alongside `hooks/`/`skills/`, and PNGs/workflows/tests are excluded from plugin caches. Optional local CLI tools (`hyperfine`, `oha`, `k6`, `ast-grep`, `shellcheck`, etc.) are never auto-installed; inspect or install them explicitly via `node scripts/install-tools.js --check --json` (see **[INSTALL.md](./INSTALL.md)** and **[`docs/local-tooling-and-engines.md`](docs/local-tooling-and-engines.md)**).
 
 **Per-Harness CLI Install Commands:**
 
@@ -416,7 +432,7 @@ He will adjust his glasses, ask why you want five layers for one implementation,
 npm test
 ```
 
-- **Test Suite:** Runs `97` tests across `11` suites via `node --test test/*.test.js` with zero external dependencies on Node `>= 18`.
+- **Test Suite:** Runs `129` tests across `18` suites via `node --test test/*.test.js` with zero external dependencies on Node `>= 18`, including automated standby context-cost and tooling-hygiene guardrails ([`test/context-budget.test.js`](test/context-budget.test.js)).
 - **CI Hygiene ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Matrix-tested on Node 20 and Node 22 with SHA-pinned actions, `contents: read` permissions, `persist-credentials: false`, and an automated `npm pack --dry-run` allowlist check confirming PNGs, `test/`, workflows, and local state are never packaged.
 - **Filesystem & Process Safety ([`lib/fs-safe.js`](lib/fs-safe.js)):** Fail-closed symlink rejection across target and ancestor paths, bounded regular-file reads, atomic no-follow writes, staged directory swaps with rollback, and Windows `PATHEXT`/`cmd.exe` argument validation.
 - **Runtime Guardrails ([`hooks/guard.js`](hooks/guard.js)):** Fail-closed `PreToolUse` enforcement covering secrets, Source DLP, `.innerHTML` sinks, unsafe shell/code, immutable `.ai-audit/**`, `.crew.json`, dynamic sibling stores, and `$CREW_CONFIG_DIR` compartment walls.

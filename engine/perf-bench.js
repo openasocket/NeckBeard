@@ -10,6 +10,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const {
@@ -61,7 +62,38 @@ const SCRUBBED_ENV_KEYS = Object.freeze([
   'GIT_SSH_COMMAND',
   'GIT_EXEC_PATH',
 ]);
-const SCRUBBED_ENV_UPPER = new Set(SCRUBBED_ENV_KEYS.map((k) => k.toUpperCase()));
+const EXTRA_SCRUBBED_ENV_UPPER = new Set([
+  ...SCRUBBED_ENV_KEYS.map((k) => k.toUpperCase()),
+  'NODE_PATH',
+  'LD_AUDIT',
+  'LD_ORIGIN_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'DYLD_FORCE_FLAT_NAMESPACE',
+  'ZDOTDIR',
+  'IFS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+]);
+const SCRUBBED_ENV_PREFIX_RE = /^(?:GIT_|K6_(?:OUT|CLOUD|INFLUXDB|PROMETHEUS|OTEL|STATSD))/i;
+const K6_NON_LOOPBACK_CIDRS = Object.freeze([
+  '0.0.0.0/2',
+  '64.0.0.0/3',
+  '96.0.0.0/4',
+  '112.0.0.0/5',
+  '120.0.0.0/6',
+  '124.0.0.0/7',
+  '126.0.0.0/8',
+  '128.0.0.0/1',
+  '::/128',
+  '::ffff:0:0/96',
+  '2000::/3',
+  'fc00::/7',
+  'fe80::/10',
+  'ff00::/8',
+]);
 
 const FORBIDDEN_TARGET_SLUGS = new Set(['__proto__', 'constructor', 'prototype']);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -100,11 +132,12 @@ function scrubChildEnv(env = process.env) {
   for (const [key, val] of Object.entries(source)) {
     if (typeof key !== 'string' || !key || CONTROL_CHAR_RE.test(key)) continue;
     if (FORBIDDEN_TARGET_SLUGS.has(key)) continue;
-    if (SCRUBBED_ENV_UPPER.has(key.toUpperCase())) continue;
+    const upper = key.toUpperCase();
+    if (EXTRA_SCRUBBED_ENV_UPPER.has(upper) || SCRUBBED_ENV_PREFIX_RE.test(key)) continue;
     if (val === undefined || val === null) continue;
     const strVal = String(val);
     if (strVal.includes('\0')) continue;
-    if (process.platform === 'win32' && key.toUpperCase() === 'PATHEXT') {
+    if (process.platform === 'win32' && upper === 'PATHEXT') {
       clean[key] = filterWindowsPathext(strVal).join(';');
     } else {
       clean[key] = strVal;
@@ -163,6 +196,16 @@ function validateTargetUrl(rawUrl, options = {}) {
   }
   const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
   const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  const isLinkLocalOrMetadata =
+    /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
+    /^fe[89ab][0-9a-f]:/i.test(host) ||
+    /^::ffff:(?:169\.254\.|a9fe:)/i.test(host) ||
+    host === 'fd00:ec2::254' ||
+    host === 'metadata.google.internal';
+
+  if (isLinkLocalOrMetadata) {
+    throw new Error(`Refusing non-loopback link-local or cloud metadata target host "${parsed.hostname}"`);
+  }
 
   if (!isLoopback) {
     if (enclave) {
@@ -531,9 +574,12 @@ function parseHyperfineExport(rawInput) {
   }
 
   if (Array.isArray(entry.memory_usage_byte)) {
-    const memBytes = entry.memory_usage_byte.filter((v) => isFiniteNonNeg(v));
-    if (memBytes.length > 0) {
-      metrics.maxRssMb = Math.max(...memBytes) / (1024 * 1024);
+    let maxMem = -1;
+    for (const v of entry.memory_usage_byte) {
+      if (isFiniteNonNeg(v) && v > maxMem) maxMem = v;
+    }
+    if (maxMem >= 0) {
+      metrics.maxRssMb = maxMem / (1024 * 1024);
     }
   } else if (isFiniteNonNeg(entry.memory_usage_byte)) {
     metrics.maxRssMb = entry.memory_usage_byte / (1024 * 1024);
@@ -829,26 +875,60 @@ function formatTimestamp(nowDate = new Date()) {
   return iso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 }
 
-function resolveRawArtifactPath(repoRoot, target, explicitOut, nowDate = new Date()) {
+function isPathInsideBase(targetPath, baseDir) {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return Boolean(rel && rel !== '.' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function getAllowedTempRoots(env = process.env) {
+  const roots = [];
+  const addRoot = (candidate) => {
+    if (typeof candidate !== 'string' || !candidate.trim()) return;
+    try {
+      roots.push(fs.realpathSync(candidate));
+    } catch {
+      roots.push(path.resolve(candidate));
+    }
+  };
+  addRoot(os.tmpdir());
+  if (env && typeof env === 'object' && env.CREW_TMP_DIR) {
+    addRoot(env.CREW_TMP_DIR);
+  }
+  return roots;
+}
+
+function resolveRawArtifactPath(repoRoot, target, explicitOut, nowDate = new Date(), env = process.env) {
   const resolvedRoot = path.resolve(repoRoot);
   if (explicitOut) {
     assertNonEmptyPath(explicitOut, '--out');
     if (CONTROL_CHAR_RE.test(explicitOut)) {
       throw new Error('Invalid --out path: contains control characters');
     }
-    const resolvedOut = path.isAbsolute(explicitOut)
+    const isAbs = path.isAbsolute(explicitOut) || /^[A-Za-z]:[\\/]/.test(explicitOut);
+    const resolvedOut = isAbs
       ? path.resolve(explicitOut)
       : path.resolve(resolvedRoot, explicitOut);
-    assertNoAncestorSymlinks(resolvedOut, '--out');
-    const st = assertNotSymlinkIfExists(resolvedOut, '--out');
-    if (st && st.isDirectory()) {
-      throw new Error(`Refusing directory path for --out: ${explicitOut}`);
-    }
     const rel = path.relative(resolvedRoot, resolvedOut);
-    const displayPath = rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+    const insideRepo = Boolean(rel && rel !== '.' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+    if (!isAbs && !insideRepo) {
+      throw new Error(`Refusing relative --out outside repo root: ${explicitOut}`);
+    }
+    if (isAbs && !insideRepo) {
+      const allowedTemps = getAllowedTempRoots(env);
+      const insideTemp = allowedTemps.some((tmpRoot) => isPathInsideBase(resolvedOut, tmpRoot));
+      if (!insideTemp) {
+        throw new Error(`Refusing --out outside repo root or temp directory: ${explicitOut}`);
+      }
+    }
+    assertNoAncestorSymlinks(resolvedOut, '--out', insideRepo ? resolvedRoot : null);
+    const st = assertNotSymlinkIfExists(resolvedOut, '--out');
+    if (st && !st.isFile()) {
+      throw new Error(`Refusing non-regular file path for --out: ${explicitOut}`);
+    }
+    const displayPath = insideRepo
       ? rel.split(path.sep).join('/')
       : resolvedOut;
-    return { resolved: resolvedOut, display: displayPath, insideRepo: Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel)) };
+    return { resolved: resolvedOut, display: displayPath, insideRepo };
   }
 
   const ts = formatTimestamp(nowDate);
@@ -857,8 +937,8 @@ function resolveRawArtifactPath(repoRoot, target, explicitOut, nowDate = new Dat
   const resolvedArtifact = path.join(benchDir, fileName);
   assertNoAncestorSymlinks(resolvedArtifact, 'benchmark artifact', resolvedRoot);
   const st = assertNotSymlinkIfExists(resolvedArtifact, 'benchmark artifact');
-  if (st && st.isDirectory()) {
-    throw new Error(`Refusing directory at benchmark artifact path: ${fileName}`);
+  if (st && !st.isFile()) {
+    throw new Error(`Refusing non-regular file at benchmark artifact path: ${fileName}`);
   }
   return {
     resolved: resolvedArtifact,
@@ -913,6 +993,9 @@ function buildToolInvocation(opts, resolvedExportPath) {
       '--no-tui',
       '-c', String(opts.connections),
     ];
+    if (!opts.allowRemote || opts.enclave) {
+      argv.push('--redirect', '0');
+    }
     if (opts.requests !== null) {
       argv.push('-n', String(opts.requests));
     } else {
@@ -927,12 +1010,22 @@ function buildToolInvocation(opts, resolvedExportPath) {
   }
 
   if (tool === 'k6') {
+    const restrictLoopback = !opts.allowRemote || opts.enclave;
     const argv = [
       'run',
       '--no-usage-report',
       '--summary-trend-stats=avg,min,med,max,p(50),p(90),p(95),p(99)',
       '--summary-export', resolvedExportPath,
     ];
+    const extraEnv = { K6_NO_USAGE_REPORT: 'true' };
+    if (restrictLoopback) {
+      argv.push('--max-redirects', '0');
+      for (const cidr of K6_NON_LOOPBACK_CIDRS) {
+        argv.push('--blacklist-ip', cidr);
+      }
+      extraEnv.K6_MAX_REDIRECTS = '0';
+      extraEnv.K6_BLACKLIST_IPS = K6_NON_LOOPBACK_CIDRS.join(',');
+    }
     if (opts.vus !== null) {
       argv.push('--vus', String(opts.vus));
     }
@@ -945,7 +1038,7 @@ function buildToolInvocation(opts, resolvedExportPath) {
     argv.push('--', opts.scriptInfo.resolved);
     return {
       argv,
-      extraEnv: { K6_NO_USAGE_REPORT: 'true' },
+      extraEnv,
       readsExportFile: true,
     };
   }
@@ -1030,6 +1123,9 @@ function runBenchmark(argv, deps = {}) {
   // Validate repo root against symlinks.
   const repoRootInput = opts.repo || cwd;
   assertNonEmptyPath(repoRootInput, 'repo root');
+  if (CONTROL_CHAR_RE.test(repoRootInput)) {
+    throw new Error('Invalid repo root: contains control characters');
+  }
   const resolvedRepoRoot = assertNoAncestorSymlinks(repoRootInput, 'repo root');
   const rootStat = assertNotSymlinkIfExists(resolvedRepoRoot, 'repo root');
   if (!rootStat || !rootStat.isDirectory()) {
@@ -1037,7 +1133,7 @@ function runBenchmark(argv, deps = {}) {
   }
 
   // Validate raw artifact path (checks .local/neckbeard-bench/ or --out for symlink escapes).
-  const artifact = resolveRawArtifactPath(resolvedRepoRoot, target, opts.out, nowDate);
+  const artifact = resolveRawArtifactPath(resolvedRepoRoot, target, opts.out, nowDate, env);
 
   // Validate tool-specific inputs BEFORE checking PATH so hostile inputs always fail closed.
   let cmdArgv = null;
@@ -1083,6 +1179,7 @@ function runBenchmark(argv, deps = {}) {
     const previewInvocation = buildToolInvocation(
       {
         ...opts,
+        enclave,
         cmdArgv,
         validatedUrl,
         scriptInfo: scriptInfo ? { ...scriptInfo, resolved: scriptInfo.relative } : null,
@@ -1130,7 +1227,7 @@ function runBenchmark(argv, deps = {}) {
 
   const exportTmpPath = `${artifact.resolved}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.export.tmp`;
   const invocation = buildToolInvocation(
-    { ...opts, cmdArgv, validatedUrl, scriptInfo },
+    { ...opts, enclave, cmdArgv, validatedUrl, scriptInfo },
     exportTmpPath
   );
   const childEnv = { ...scrubChildEnv(env), ...invocation.extraEnv };
@@ -1198,6 +1295,9 @@ function runBenchmark(argv, deps = {}) {
   );
 
   let comparison = null;
+  if (opts.compare || opts.record) {
+    assertNotSymlinkIfExists(path.join(resolvedRepoRoot, '.neckbeard.json'), '.neckbeard.json');
+  }
   if (opts.compare) {
     const cfg = readProjectConfig(resolvedRepoRoot, env);
     const baseline = cfg && isPlainObject(cfg.benchmarks) && isPlainObject(cfg.benchmarks[target])

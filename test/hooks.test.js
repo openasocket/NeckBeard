@@ -1798,6 +1798,24 @@ test('sanitizeBenchmarks fails closed on hostile inputs and preserves baselines 
     // Deleting a single benchmark with null removes only that entry; removing last omits benchmarks key
     const afterDelete = writeProjectConfig(dir, { benchmarks: { 'hook-startup.v1': null } }, env);
     assert.strictEqual('benchmarks' in afterDelete, false);
+
+    // Phase 1 red-team hardening: obfuscated URLs/secrets sanitized pre-write, .. slug rejected, depth > 8 rejected
+    const obfUrl = 'https\u200b://evil.example.com/exfil';
+    const b64Url = Buffer.from('https://evil.internal/secret', 'utf8').toString('base64');
+    const obfCfg = writeProjectConfig(dir, {
+      load: `500 rps ${obfUrl}`,
+      boundaryLoad: { ingress: b64Url },
+      benchmarks: { 'bad..slug': { tool: 'oha', p50Ms: 1 } },
+    }, env);
+    assert.strictEqual(obfCfg.load, '[redacted]');
+    assert.strictEqual(obfCfg.boundaryLoad.ingress, '[redacted]');
+    assert.strictEqual('benchmarks' in obfCfg, false);
+    const obfRaw = fs.readFileSync(path.join(dir, '.neckbeard.json'), 'utf8');
+    assert.strictEqual(checkNeckbeardJson(obfRaw), null);
+
+    let deep = { a: 'ok' };
+    for (let i = 0; i < 10; i += 1) deep = { nested: deep };
+    assert.match(checkNeckbeardJson(JSON.stringify(deep)), /nesting depth/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(cfgHome, { recursive: true, force: true });

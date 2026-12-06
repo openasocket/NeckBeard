@@ -12,6 +12,7 @@
 //   .local/neckbeard-risk-diff/ or explicit --out (with fail-closed symlink rejection).
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const {
@@ -64,7 +65,18 @@ const SCRUBBED_ENV_KEYS = Object.freeze([
   'GIT_SSH_COMMAND',
   'GIT_EXEC_PATH',
 ]);
-const SCRUBBED_ENV_UPPER = new Set(SCRUBBED_ENV_KEYS.map((k) => k.toUpperCase()));
+const EXTRA_SCRUBBED_ENV_UPPER = new Set([
+  ...SCRUBBED_ENV_KEYS.map((k) => k.toUpperCase()),
+  'NODE_PATH',
+  'LD_AUDIT',
+  'LD_ORIGIN_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'DYLD_FORCE_FLAT_NAMESPACE',
+  'ZDOTDIR',
+  'IFS',
+]);
+const SCRUBBED_ENV_PREFIX_RE = /^GIT_/i;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const CUSTOM_MARKER_RE = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
@@ -125,17 +137,39 @@ function scrubChildEnv(env = process.env) {
   for (const [key, val] of Object.entries(source)) {
     if (typeof key !== 'string' || !key || CONTROL_CHAR_RE.test(key)) continue;
     if (FORBIDDEN_KEYS.has(key)) continue;
-    if (SCRUBBED_ENV_UPPER.has(key.toUpperCase())) continue;
+    const upper = key.toUpperCase();
+    if (EXTRA_SCRUBBED_ENV_UPPER.has(upper) || SCRUBBED_ENV_PREFIX_RE.test(key)) continue;
     if (val === undefined || val === null) continue;
     const strVal = String(val);
     if (strVal.includes('\0')) continue;
-    if (process.platform === 'win32' && key.toUpperCase() === 'PATHEXT') {
+    if (process.platform === 'win32' && upper === 'PATHEXT') {
       clean[key] = filterWindowsPathext(strVal).join(';');
     } else {
       clean[key] = strVal;
     }
   }
   return clean;
+}
+
+function isSafeRepoRelPath(rel) {
+  if (typeof rel !== 'string' || !rel || !SAFE_REL_PATH_RE.test(rel)) return false;
+  if (rel.startsWith('/') || rel.endsWith('/')) return false;
+  const parts = rel.split('/');
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return false;
+  }
+  return true;
+}
+
+function resolveContainedRepoPath(root, rel) {
+  if (!isSafeRepoRelPath(rel)) return null;
+  const resolvedRoot = path.resolve(root);
+  const full = path.resolve(resolvedRoot, rel);
+  const backRel = path.relative(resolvedRoot, full);
+  if (!backRel || backRel === '.' || backRel === '..' || backRel.startsWith(`..${path.sep}`) || path.isAbsolute(backRel)) {
+    return null;
+  }
+  return full;
 }
 
 function normalizeDigitCommas(text) {
@@ -257,30 +291,82 @@ function compileOutOfScopeMatcher(pattern) {
     return (filePath) => filePath === clean || filePath.startsWith(prefix);
   }
 
-  let regexStr = '^';
+  // Deterministic O(T * N) non-backtracking glob matcher (immune to polynomial/exponential ReDoS).
+  const tokens = [];
   for (let i = 0; i < clean.length; ) {
     if (clean[i] === '*' && clean[i + 1] === '*') {
       if (clean[i + 2] === '/') {
-        regexStr += '(?:.*/)?';
+        tokens.push({ type: 'globstar_slash' });
         i += 3;
       } else {
-        regexStr += '.*';
+        tokens.push({ type: 'globstar' });
         i += 2;
       }
     } else if (clean[i] === '*') {
-      regexStr += '[^/]*';
+      tokens.push({ type: 'star' });
       i += 1;
     } else if (clean[i] === '?') {
-      regexStr += '[^/]';
+      tokens.push({ type: 'qmark' });
       i += 1;
     } else {
-      regexStr += clean[i].replace(/[.+^${}()|[\]\\]/g, '\\$&');
+      tokens.push({ type: 'lit', ch: clean[i] });
       i += 1;
     }
   }
-  regexStr += isDirPrefix ? '/.*$' : '$';
-  const re = new RegExp(regexStr);
-  return (filePath) => re.test(filePath);
+  if (isDirPrefix) {
+    tokens.push({ type: 'lit', ch: '/' });
+    tokens.push({ type: 'globstar' });
+  }
+
+  return (filePath) => {
+    const s = String(filePath || '');
+    const n = s.length;
+    let curr = new Uint8Array(n + 1);
+    let next = new Uint8Array(n + 1);
+    curr[0] = 1;
+
+    for (const tok of tokens) {
+      next.fill(0);
+      if (tok.type === 'lit') {
+        for (let j = 0; j < n; j += 1) {
+          if (curr[j] && s[j] === tok.ch) next[j + 1] = 1;
+        }
+      } else if (tok.type === 'qmark') {
+        for (let j = 0; j < n; j += 1) {
+          if (curr[j] && s[j] !== '/') next[j + 1] = 1;
+        }
+      } else if (tok.type === 'star') {
+        let active = false;
+        for (let j = 0; j <= n; j += 1) {
+          if (curr[j]) active = true;
+          if (active) next[j] = 1;
+          if (j < n && s[j] === '/') active = false;
+        }
+      } else if (tok.type === 'globstar') {
+        let active = false;
+        for (let j = 0; j <= n; j += 1) {
+          if (curr[j]) active = true;
+          if (active) next[j] = 1;
+        }
+      } else if (tok.type === 'globstar_slash') {
+        let active = false;
+        for (let j = 0; j <= n; j += 1) {
+          if (curr[j]) {
+            active = true;
+            next[j] = 1;
+          }
+          if (active && j < n && s[j] === '/') {
+            next[j + 1] = 1;
+          }
+        }
+      }
+      const tmp = curr;
+      curr = next;
+      next = tmp;
+    }
+
+    return Boolean(curr[n]);
+  };
 }
 
 function matchOutOfScope(changedFiles, patterns) {
@@ -486,23 +572,56 @@ function formatTimestamp(nowDate = new Date()) {
   return iso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 }
 
-function validateOutPath(repoRoot, mode, explicitOut, nowDate = new Date()) {
+function isPathInsideBase(targetPath, baseDir) {
+  const rel = path.relative(path.resolve(baseDir), path.resolve(targetPath));
+  return Boolean(rel && rel !== '.' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function getAllowedTempRoots(env = process.env) {
+  const roots = [];
+  const addRoot = (candidate) => {
+    if (typeof candidate !== 'string' || !candidate.trim()) return;
+    try {
+      roots.push(fs.realpathSync(candidate));
+    } catch {
+      roots.push(path.resolve(candidate));
+    }
+  };
+  addRoot(os.tmpdir());
+  if (env && typeof env === 'object' && env.CREW_TMP_DIR) {
+    addRoot(env.CREW_TMP_DIR);
+  }
+  return roots;
+}
+
+function validateOutPath(repoRoot, mode, explicitOut, nowDate = new Date(), env = process.env) {
   const resolvedRoot = path.resolve(repoRoot);
   if (explicitOut) {
     assertNonEmptyPath(explicitOut, '--out');
     if (CONTROL_CHAR_RE.test(explicitOut)) {
       throw new Error('Invalid --out path: contains control characters');
     }
-    const resolvedOut = path.isAbsolute(explicitOut)
+    const isAbs = path.isAbsolute(explicitOut) || /^[A-Za-z]:[\\/]/.test(explicitOut);
+    const resolvedOut = isAbs
       ? path.resolve(explicitOut)
       : path.resolve(resolvedRoot, explicitOut);
-    assertNoAncestorSymlinks(resolvedOut, '--out');
-    const st = assertNotSymlinkIfExists(resolvedOut, '--out');
-    if (st && st.isDirectory()) {
-      throw new Error(`Refusing directory path for --out: ${explicitOut}`);
-    }
     const rel = path.relative(resolvedRoot, resolvedOut);
-    const insideRepo = Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+    const insideRepo = Boolean(rel && rel !== '.' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+    if (!isAbs && !insideRepo) {
+      throw new Error(`Refusing relative --out outside repo root: ${explicitOut}`);
+    }
+    if (isAbs && !insideRepo) {
+      const allowedTemps = getAllowedTempRoots(env);
+      const insideTemp = allowedTemps.some((tmpRoot) => isPathInsideBase(resolvedOut, tmpRoot));
+      if (!insideTemp) {
+        throw new Error(`Refusing --out outside repo root or temp directory: ${explicitOut}`);
+      }
+    }
+    assertNoAncestorSymlinks(resolvedOut, '--out', insideRepo ? resolvedRoot : null);
+    const st = assertNotSymlinkIfExists(resolvedOut, '--out');
+    if (st && !st.isFile()) {
+      throw new Error(`Refusing non-regular file path for --out: ${explicitOut}`);
+    }
     const display = insideRepo ? rel.split(path.sep).join('/') : resolvedOut;
     return { resolved: resolvedOut, display, insideRepo, explicit: true };
   }
@@ -514,8 +633,8 @@ function validateOutPath(repoRoot, mode, explicitOut, nowDate = new Date()) {
   const resolvedArtifact = path.join(dir, fileName);
   assertNoAncestorSymlinks(resolvedArtifact, 'risk-diff artifact', resolvedRoot);
   const st = assertNotSymlinkIfExists(resolvedArtifact, 'risk-diff artifact');
-  if (st && st.isDirectory()) {
-    throw new Error(`Refusing directory at risk-diff artifact path: ${fileName}`);
+  if (st && !st.isFile()) {
+    throw new Error(`Refusing non-regular file at risk-diff artifact path: ${fileName}`);
   }
   return {
     resolved: resolvedArtifact,
@@ -613,7 +732,7 @@ function listDebtCandidateFiles(repoRoot, opts = {}, env = process.env, spawnImp
 
   const matched = rawFiles
     .map((f) => String(f || '').replace(/\\/g, '/'))
-    .filter((f) => DEBT_SRC_RE.test(f) && !DEBT_SKIP_RE.test(f) && SAFE_REL_PATH_RE.test(f));
+    .filter((f) => DEBT_SRC_RE.test(f) && !DEBT_SKIP_RE.test(f) && isSafeRepoRelPath(f));
   matched.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const totalMatchingFiles = matched.length;
@@ -1054,7 +1173,11 @@ function scanDebt(repoRoot, opts = {}, deps = {}) {
       byteCapHit = true;
       break;
     }
-    const fullPath = path.join(resolvedRoot, relFile);
+    const fullPath = resolveContainedRepoPath(resolvedRoot, relFile);
+    if (!fullPath) {
+      skippedFiles += 1;
+      continue;
+    }
     let text;
     try {
       text = readRegularFileBounded(fullPath, maxFileBytes, relFile, resolvedRoot);
@@ -1092,15 +1215,18 @@ function scanDebt(repoRoot, opts = {}, deps = {}) {
     noReason: 0,
     unrecordedDecision: 0,
   };
+  let mustFixCount = 0;
   for (const m of markers) {
-    if (m.tags.includes('illegal-deferral')) counts.illegalDeferral += 1;
-    if (m.tags.includes('expired-load-trigger')) counts.expiredLoadTrigger += 1;
+    const isIllegal = m.tags.includes('illegal-deferral');
+    const isExpired = m.tags.includes('expired-load-trigger');
+    if (isIllegal) counts.illegalDeferral += 1;
+    if (isExpired) counts.expiredLoadTrigger += 1;
+    if (isIllegal || isExpired) mustFixCount += 1;
     if (m.tags.includes('no-trigger')) counts.noTrigger += 1;
     if (m.tags.includes('no-reason')) counts.noReason += 1;
     if (m.tags.includes('unrecorded-decision')) counts.unrecordedDecision += 1;
   }
 
-  const mustFixCount = counts.illegalDeferral + counts.expiredLoadTrigger;
   const failed = Boolean(opts.failOnIllegal && mustFixCount > 0);
 
   return {
@@ -1228,9 +1354,13 @@ function getGitChangedFiles(repoRoot, opts = {}, env = process.env, spawnImpl = 
   };
 
   if (opts.baseRef) {
-    const res = runGitSafe(repoRoot, ['diff', '--name-only', '-z', opts.baseRef, '--'], env, spawnImpl);
+    const ref = String(opts.baseRef);
+    if (ref.startsWith('-') || !SAFE_GIT_REF_RE.test(ref)) {
+      throw new Error(`Invalid --base ref "${ref}": must match ${SAFE_GIT_REF_RE.source} and not start with "-"`);
+    }
+    const res = runGitSafe(repoRoot, ['diff', '--name-only', '-z', ref, '--'], env, spawnImpl);
     if (!res.ok) {
-      throw new Error(`git diff failed for --base "${opts.baseRef}": ${res.error}`);
+      throw new Error(`git diff failed for --base "${ref}": ${res.error}`);
     }
     collectNul(res.stdout);
   } else {
@@ -1356,7 +1486,7 @@ function capCompactJson(payload, maxBytes = MAX_STDOUT_BYTES) {
   if (Array.isArray(safePayload.markers)) {
     const allMarkers = safePayload.markers;
     let lo = 0;
-    let hi = allMarkers.length;
+    let hi = Math.min(allMarkers.length, Math.max(1, Math.floor(limit / 16)));
     let best = null;
     while (lo <= hi) {
       const mid = Math.floor((lo + hi) / 2);
@@ -1386,7 +1516,7 @@ function capCompactJson(payload, maxBytes = MAX_STDOUT_BYTES) {
 
     const maxItems = Math.max(addedAll.length, removedAll.length, violationsAll.length);
     let lo = 0;
-    let hi = maxItems;
+    let hi = Math.min(maxItems, Math.max(1, Math.floor(limit / 16)));
     let best = null;
     while (lo <= hi) {
       const mid = Math.floor((lo + hi) / 2);
@@ -1504,7 +1634,7 @@ function runRiskDiff(argv, deps = {}) {
 
   const resolvedRepoRoot = validateRepoRoot(opts.repo || cwd);
   // Always validate explicit --out and default .local/neckbeard-risk-diff/ path upfront (fail-closed on symlinks).
-  const artifact = validateOutPath(resolvedRepoRoot, opts.mode, opts.out, nowDate);
+  const artifact = validateOutPath(resolvedRepoRoot, opts.mode, opts.out, nowDate, env);
 
   const runResult = opts.mode === 'debt'
     ? scanDebt(resolvedRepoRoot, opts, { env, spawnSync: spawnImpl })

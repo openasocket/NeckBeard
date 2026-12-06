@@ -375,7 +375,7 @@ test('hostile security checks: rejects symlinked repo/output/store paths, scrubs
       /not a git work tree/
     );
 
-    // 5. Child env scrubbing drops all dangerous variables
+    // 5. Child env scrubbing drops all dangerous variables (including GIT_CONFIG_* / GIT_DIR)
     const hostileEnv = {
       PATH: '/usr/bin:/bin',
       NODE_OPTIONS: '--require /tmp/evil.js',
@@ -384,12 +384,53 @@ test('hostile security checks: rejects symlinked repo/output/store paths, scrubs
       BASH_ENV: '/tmp/evil.sh',
       GIT_SSH_COMMAND: 'sh -c evil',
       GIT_EXEC_PATH: '/tmp/evil',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_PARAMETERS: "'core.fsmonitor=evil'",
+      GIT_DIR: '/tmp/other-repo/.git',
+      GIT_WORK_TREE: '/tmp/other-repo',
     };
     const cleanEnv = scrubChildEnv(hostileEnv);
-    for (const key of SCRUBBED_ENV_KEYS) {
+    for (const key of [...SCRUBBED_ENV_KEYS, 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_DIR', 'GIT_WORK_TREE']) {
       assert.strictEqual(cleanEnv[key], undefined, `scrubChildEnv must drop ${key}`);
     }
     assert.strictEqual(cleanEnv.PATH, '/usr/bin:/bin');
+
+    // 5b. Relative --out traversal & arbitrary absolute --out outside repo/temp are rejected
+    assert.throws(
+      () => runRiskDiff(['--debt', repoDir, '--out', '../escape.json'], { env, cwd: repoDir }),
+      /Refusing relative --out outside repo root/
+    );
+    assert.throws(
+      () => runRiskDiff(['--debt', repoDir, '--out', '/etc/neckbeard-evil.json'], { env, cwd: repoDir }),
+      /Refusing --out outside repo root or temp directory/
+    );
+
+    // 5c. Non-backtracking glob matcher resists O(n^8) polynomial ReDoS
+    const redosStart = Date.now();
+    const redosRes = matchOutOfScope([`${'a'.repeat(100)}c`], ['a*a*a*a*a*a*a*a*b']);
+    const redosMs = Date.now() - redosStart;
+    assert.strictEqual(redosRes.violated, false);
+    assert.ok(redosMs < 200, `glob matcher must run in polynomial-free linear DP time, took ${redosMs}ms`);
+    assert.strictEqual(matchOutOfScope(['src/deep/sub/app.js'], ['src/**/app.js']).violated, true);
+    assert.strictEqual(matchOutOfScope(['src/app.js'], ['src/**/app.js']).violated, true);
+
+    // 5d. Dual-tagged marker (illegal-deferral + expired-load-trigger) counts once in summary.mustFix
+    const dualRepo = makeTmpDir('nb-risk-dual-');
+    try {
+      fs.writeFileSync(path.join(dualRepo, '.neckbeard.json'), JSON.stringify({ shared: true, load: '500 rps' }) + '\n');
+      fs.writeFileSync(
+        path.join(dualRepo, 'auth.js'),
+        '// risk: defer authorization check, safe below 100 rps, revisit at 100 rps\n'
+      );
+      const dualRes = runRiskDiff(['--debt', dualRepo, '--fail-on-illegal', '--json'], { env, cwd: dualRepo });
+      assert.strictEqual(dualRes.exitCode, 1);
+      assert.strictEqual(dualRes.payload.summary.total, 1);
+      assert.strictEqual(dualRes.payload.summary.illegalDeferral, 1);
+      assert.strictEqual(dualRes.payload.summary.expiredLoadTrigger, 1);
+      assert.strictEqual(dualRes.payload.summary.mustFix, 1);
+    } finally {
+      fs.rmSync(dualRepo, { recursive: true, force: true });
+    }
 
     // 6. Strict <= 8192 byte JSON stdout cap + full overflow report written to .local/neckbeard-risk-diff/
     const manyLines = Array.from({ length: 120 }, (_, idx) => (

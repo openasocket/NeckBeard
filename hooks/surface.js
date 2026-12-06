@@ -11,11 +11,13 @@ const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
 const {
   appendNoFollow,
+  filterWindowsPathext,
   isPlainObject,
   readRegularFileBounded,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getDynamicPeerStoreFiles } = require('./ensemble');
+const { findExecutableOnPath } = require('./tooling');
 
 const BUDGET = Number(process.env.NECKBEARD_SURFACE_CHARS || 1500);
 const MAP_BUDGET = Number(process.env.NECKBEARD_MAP_CHARS || 1200);
@@ -36,6 +38,66 @@ const MAX_BYTES = 200 * 1024;
 const SRC = /\.(py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|php|cs|swift|sh|yml|yaml)$/;
 const SKIP = /(^|\/)(node_modules|vendor|dist|build|out|target|coverage|\.next|\.venv|venv|__pycache__|\.claude|\.worktrees|\.maestro|Auto Run Docs|Plans|docs|benches|fuzz|tests?|__tests__|spec|fixtures|migrations)(\/|$)|\.(test|spec|min|d)\.[a-z]+$|_(test|spec)\.(rs|go|py|ts|js)$/;
 const SAFE_PATH = /^[\w.@+\/-]+$/; // a path with odd characters is skipped, never echoed
+const GIT_SCRUBBED_ENV_UPPER = new Set([
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'LD_ORIGIN_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'DYLD_FORCE_FLAT_NAMESPACE',
+  'BASH_ENV',
+  'ENV',
+  'PROMPT_COMMAND',
+  'ZDOTDIR',
+  'IFS',
+]);
+const GIT_ENV_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+function isSafeRepoRelPath(rel) {
+  if (typeof rel !== 'string' || !rel || !SAFE_PATH.test(rel)) return false;
+  if (rel.startsWith('/') || rel.endsWith('/')) return false;
+  const parts = rel.split('/');
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') return false;
+  }
+  return true;
+}
+
+function resolveContainedRepoPath(root, rel) {
+  if (!isSafeRepoRelPath(rel)) return null;
+  const resolvedRoot = path.resolve(root);
+  const full = path.resolve(resolvedRoot, rel);
+  const backRel = path.relative(resolvedRoot, full);
+  if (!backRel || backRel === '.' || backRel === '..' || backRel.startsWith(`..${path.sep}`) || path.isAbsolute(backRel)) {
+    return null;
+  }
+  return full;
+}
+
+function scrubGitEnv(env = process.env) {
+  const source = env && typeof env === 'object' ? env : {};
+  const clean = {};
+  for (const [key, val] of Object.entries(source)) {
+    if (typeof key !== 'string' || !key || GIT_ENV_CONTROL_RE.test(key)) continue;
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const upper = key.toUpperCase();
+    if (GIT_SCRUBBED_ENV_UPPER.has(upper) || upper.startsWith('GIT_')) continue;
+    if (val === undefined || val === null) continue;
+    const strVal = String(val);
+    if (strVal.includes('\0')) continue;
+    if (process.platform === 'win32' && upper === 'PATHEXT') {
+      clean[key] = filterWindowsPathext(strVal).join(';');
+    } else {
+      clean[key] = strVal;
+    }
+  }
+  return clean;
+}
 
 function isUncapped(opts = {}, env = process.env) {
   if (opts && opts.uncapped === true) return true;
@@ -331,16 +393,23 @@ function findSensitiveMatch(text) {
 
 function listFiles(root, opts = {}) {
   const { cap, uncapped } = resolveFileCap(opts);
+  const srcEnv = (opts && opts.env) || process.env;
   try {
-    const out = execFileSync('git', ['ls-files', '-z'], {
-      cwd: root,
-      encoding: 'utf8',
-      timeout: uncapped ? 15000 : 5000,
-      maxBuffer: 128 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const files = out.split('\0').filter(Boolean);
-    if (files.length) return files;
+    const gitBin = findExecutableOnPath('git', srcEnv);
+    if (gitBin) {
+      const out = execFileSync(gitBin, ['ls-files', '-z'], {
+        cwd: root,
+        env: scrubGitEnv(srcEnv),
+        shell: false,
+        encoding: 'utf8',
+        timeout: uncapped ? 15000 : 5000,
+        maxBuffer: 128 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      });
+      const files = out.split('\0').filter((f) => f && isSafeRepoRelPath(f));
+      if (files.length) return files;
+    }
   } catch { /* not a git repo */ }
   const out = [];
   const walkLimit = Number.isFinite(cap) ? Math.max(cap * 4, 80000) : Infinity;
@@ -375,7 +444,7 @@ function selectScanFiles(root, filterFn, opts = {}, sortFn = null) {
 function buildSurface(root, opts = {}) {
   const scan = selectScanFiles(
     root,
-    (f) => SRC.test(f) && !SKIP.test(f) && SAFE_PATH.test(f) && !/\.(yml|yaml)$/.test(f),
+    (f) => SRC.test(f) && !SKIP.test(f) && isSafeRepoRelPath(f) && !/\.(yml|yaml)$/.test(f),
     opts
   );
   const files = scan.files;
@@ -383,7 +452,8 @@ function buildSurface(root, opts = {}) {
   for (const f of files) {
     let text;
     try {
-      const full = path.join(root, f);
+      const full = resolveContainedRepoPath(root, f);
+      if (!full) continue;
       text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
     CATEGORIES.forEach(([, re], i) => { if (re.test(text)) hits[i].push(f); });
@@ -431,7 +501,7 @@ function buildBoundaryMap(root = process.cwd(), maxPerCategory = 16, opts = {}) 
   // Prioritise core production directories (src/, crates/, apps/, packages/, hooks/, lib/, functions/, scripts/) before examples/
   const scan = selectScanFiles(
     root,
-    (f) => SRC.test(f) && !SKIP.test(f) && SAFE_PATH.test(f),
+    (f) => SRC.test(f) && !SKIP.test(f) && isSafeRepoRelPath(f),
     opts,
     (a, b) => {
       const aEx = /(^|\/)(examples?|demo|samples?|benchmarks?)\//i.test(a) ? 1 : 0;
@@ -453,7 +523,8 @@ function buildBoundaryMap(root = process.cwd(), maxPerCategory = 16, opts = {}) 
     if (/\.(?:yml|yaml)$/.test(f)) continue;
     let text;
     try {
-      const full = path.join(root, f);
+      const full = resolveContainedRepoPath(root, f);
+      if (!full) continue;
       text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
 
@@ -510,7 +581,7 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
   }
   const scan = selectScanFiles(
     root,
-    (f) => SRC.test(f) && !SKIP.test(f) && SAFE_PATH.test(f),
+    (f) => SRC.test(f) && !SKIP.test(f) && isSafeRepoRelPath(f),
     opts,
     (a, b) => (a < b ? -1 : a > b ? 1 : 0)
   );
@@ -547,7 +618,8 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
 
     let text;
     try {
-      const full = path.join(root, f);
+      const full = resolveContainedRepoPath(root, f);
+      if (!full) continue;
       text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
 
@@ -675,12 +747,14 @@ function detectBoundaryDrift(root = process.cwd(), env = process.env, opts = {})
 
 function sanitizeLoad(load) {
   if (typeof load !== 'string') return '';
-  return load
+  const cleaned = load
     .replace(SENSITIVE_TEXT, '[redacted]')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
     .slice(0, 160);
+  if (cleaned && findSensitiveMatch(cleaned)) return '[redacted]';
+  return cleaned;
 }
 
 function sanitizeBoundaryLoad(raw) {
@@ -698,7 +772,7 @@ function sanitizeBoundaryLoad(raw) {
 function sanitizeEntry(entry) {
   if (typeof entry !== 'string') return null;
   const trimmed = entry.trim();
-  if (!trimmed || SENSITIVE_TEXT.test(trimmed)) {
+  if (!trimmed || SENSITIVE_TEXT.test(trimmed) || findSensitiveMatch(trimmed)) {
     SENSITIVE_TEXT.lastIndex = 0;
     return null;
   }
@@ -732,7 +806,7 @@ function sanitizeArchitecture(raw) {
   if (Array.isArray(raw.modules)) {
     for (const item of raw.modules) {
       const s = String(item || '').trim();
-      if (!s || SENSITIVE_TEXT.test(s)) { SENSITIVE_TEXT.lastIndex = 0; continue; }
+      if (!s || SENSITIVE_TEXT.test(s) || findSensitiveMatch(s)) { SENSITIVE_TEXT.lastIndex = 0; continue; }
       SENSITIVE_TEXT.lastIndex = 0;
       const m = modRe.exec(s);
       if (!m) continue;
@@ -746,7 +820,7 @@ function sanitizeArchitecture(raw) {
   if (Array.isArray(raw.flows)) {
     for (const item of raw.flows) {
       const s = String(item || '').trim();
-      if (!s || SENSITIVE_TEXT.test(s)) { SENSITIVE_TEXT.lastIndex = 0; continue; }
+      if (!s || SENSITIVE_TEXT.test(s) || findSensitiveMatch(s)) { SENSITIVE_TEXT.lastIndex = 0; continue; }
       SENSITIVE_TEXT.lastIndex = 0;
       const m = flowRe.exec(s);
       if (!m || m[1] === m[2]) continue;
@@ -778,7 +852,7 @@ function sanitizeBenchmarks(raw, maxEntries = MAX_BENCHMARKS) {
 
   for (const [rawSlug, entry] of Object.entries(raw)) {
     if (count >= limit) break;
-    if (typeof rawSlug !== 'string' || !BENCHMARK_TARGET_RE.test(rawSlug)) continue;
+    if (typeof rawSlug !== 'string' || rawSlug.includes('..') || !BENCHMARK_TARGET_RE.test(rawSlug)) continue;
     if (FORBIDDEN_BENCHMARK_KEYS.has(rawSlug)) continue;
     if (findSensitiveMatch(rawSlug)) continue;
     if (!isPlainObject(entry)) continue;
@@ -860,12 +934,13 @@ function sanitizeProjectConfig(cfg = {}) {
   return out;
 }
 
-function collectJsonStrings(value, out = [], depth = 0) {
-  if (depth > 8 || value === null || value === undefined) return out;
+function collectJsonStrings(value, out = [], depth = 0, state = { depthExceeded: false }) {
+  if (depth > 8) { state.depthExceeded = true; return out; }
+  if (value === null || value === undefined) return out;
   if (typeof value === 'string') { out.push(value); return out; }
-  if (Array.isArray(value)) { for (const item of value) collectJsonStrings(item, out, depth + 1); return out; }
+  if (Array.isArray(value)) { for (const item of value) collectJsonStrings(item, out, depth + 1, state); return out; }
   if (typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) { out.push(k); collectJsonStrings(v, out, depth + 1); }
+    for (const [k, v] of Object.entries(value)) { out.push(k); collectJsonStrings(v, out, depth + 1, state); }
   }
   return out;
 }
@@ -885,11 +960,15 @@ function checkNeckbeardJson(text) {
   if (hit) {
     return `sensitive value or absolute path/URL ("${hit.slice(0, 32)}...") in .neckbeard.json. Store only numeric load targets and repo-relative file paths with closed sink tags`;
   }
-  for (const s of collectJsonStrings(parsed)) {
+  const depthState = { depthExceeded: false };
+  for (const s of collectJsonStrings(parsed, [], 0, depthState)) {
     const strHit = findSensitiveMatch(s);
     if (strHit) {
       return `sensitive value or absolute path/URL ("${strHit.slice(0, 32)}...") in .neckbeard.json. Store only numeric load targets and repo-relative file paths with closed sink tags`;
     }
+  }
+  if (depthState.depthExceeded) {
+    return '.neckbeard.json exceeds maximum nesting depth of 8';
   }
   return null;
 }
@@ -1048,19 +1127,35 @@ function writeProjectConfig(root = process.cwd(), patch = {}, env = process.env,
     benchmarks: nextBenchmarks,
   });
 
+  const serialized = JSON.stringify(merged, null, 2) + '\n';
+  const hygieneErr = checkNeckbeardJson(serialized);
+  if (hygieneErr) {
+    throw new Error(`Refusing to write unsafe .neckbeard.json: ${hygieneErr}`);
+  }
+
   const localFile = localProjectFile(root, env);
   const sharedFile = sharedProjectFile(root);
 
   if (merged.shared === false) {
-    writeAtomicNoFollow(localFile, JSON.stringify(merged, null, 2) + '\n', 'local project config', 0o600);
+    writeAtomicNoFollow(localFile, serialized, 'local project config', 0o600);
     try { if (fs.existsSync(sharedFile)) fs.unlinkSync(sharedFile); } catch { /* ignore */ }
     try {
-      execFileSync('git', ['rm', '--cached', '-f', '.neckbeard.json'], { cwd: root, stdio: 'ignore', timeout: 1500 });
+      const gitBin = findExecutableOnPath('git', env);
+      if (gitBin) {
+        execFileSync(gitBin, ['rm', '--cached', '-f', '.neckbeard.json'], {
+          cwd: root,
+          env: scrubGitEnv(env),
+          shell: false,
+          stdio: 'ignore',
+          timeout: 1500,
+          windowsHide: true,
+        });
+      }
     } catch { /* not tracked */ }
     setGitExclude(root, true);
   } else {
     setGitExclude(root, false);
-    writeAtomicNoFollow(sharedFile, JSON.stringify(merged, null, 2) + '\n', '.neckbeard.json', 0o644, root);
+    writeAtomicNoFollow(sharedFile, serialized, '.neckbeard.json', 0o644, root);
     try { if (fs.existsSync(localFile)) fs.unlinkSync(localFile); } catch { /* ignore */ }
   }
   return merged;

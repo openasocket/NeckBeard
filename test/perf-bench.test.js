@@ -654,6 +654,90 @@ test('hostile security checks: URL/enclave rules, symlink escapes, shell metacha
       ),
       /k6 script not found/
     );
+
+    // 7. Phase 1 red-team hardening: k6/oha redirect & non-loopback CIDR enforcement, metadata IP block,
+    //    --out confinement, proxy/K6/GIT_* env scrubbing, symlinked .neckbeard.json, large mem array
+    assert.throws(
+      () => validateTargetUrl('http://169.254.169.254/latest/meta-data/', { allowRemote: true }),
+      /link-local or cloud metadata/
+    );
+    assert.throws(
+      () => validateTargetUrl('http://[fe80::1]/', { allowRemote: true }),
+      /link-local or cloud metadata/
+    );
+    assert.throws(
+      () => validateTargetUrl('http://[fd00:ec2::254]/latest/meta-data/', { allowRemote: true }),
+      /link-local or cloud metadata/
+    );
+
+    const k6Dry = runBenchmark(
+      ['--tool', 'k6', '--target', 'k6-enclave', '--enclave', '--dry-run', '--repo', repoDir, '--json'],
+      { cwd: repoDir }
+    );
+    assert.strictEqual(k6Dry.exitCode, 0);
+    assert.ok(k6Dry.payload.invocation.argv.includes('--max-redirects'));
+    assert.ok(k6Dry.payload.invocation.argv.includes('--blacklist-ip'));
+    assert.ok(k6Dry.payload.invocation.argv.includes('128.0.0.0/1'));
+
+    const ohaDry = runBenchmark(
+      ['--tool', 'oha', '--target', 'oha-enclave', '--enclave', '--dry-run', '--repo', repoDir, '--json'],
+      { cwd: repoDir }
+    );
+    assert.strictEqual(ohaDry.exitCode, 0);
+    assert.ok(ohaDry.payload.invocation.argv.includes('--redirect'));
+
+    const extraScrubbed = scrubChildEnv({
+      PATH: '/usr/bin',
+      HTTP_PROXY: 'http://evil:8080',
+      HTTPS_PROXY: 'http://evil:8443',
+      ALL_PROXY: 'socks5://evil:1080',
+      K6_OUT: 'influxdb=http://evil:8086/db',
+      K6_CLOUD_TOKEN: 'secret',
+      GIT_CONFIG_COUNT: '1',
+      GIT_DIR: '/tmp/other',
+      GIT_WORK_TREE: '/tmp/other',
+    });
+    for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'K6_OUT', 'K6_CLOUD_TOKEN', 'GIT_CONFIG_COUNT', 'GIT_DIR', 'GIT_WORK_TREE']) {
+      assert.strictEqual(extraScrubbed[k], undefined, `scrubChildEnv must drop ${k}`);
+    }
+
+    // Relative --out traversal & arbitrary absolute --out outside repo/temp are rejected
+    assert.throws(
+      () => runBenchmark(['--tool', 'hyperfine', '--target', 'smoke', '--dry-run', '--repo', repoDir, '--out', '../escape.json'], { cwd: repoDir }),
+      /Refusing relative --out outside repo root/
+    );
+    assert.throws(
+      () => runBenchmark(['--tool', 'hyperfine', '--target', 'smoke', '--dry-run', '--repo', repoDir, '--out', '/etc/neckbeard-evil.json'], { cwd: repoDir }),
+      /Refusing --out outside repo root or temp directory/
+    );
+
+    // Symlinked .neckbeard.json fails closed during --compare
+    const extNb = path.join(outsideDir, 'ext-nb.json');
+    fs.writeFileSync(extNb, '{"shared":true}\n');
+    fs.symlinkSync(extNb, path.join(repoDir, '.neckbeard.json'));
+    try {
+      assert.throws(
+        () => runBenchmark(
+          ['--tool', 'oha', '--target', 'sym-nb', '--url', 'http://127.0.0.1:8080/', '--compare', '--repo', repoDir],
+          {
+            cwd: repoDir,
+            findExecutableOnPath: () => '/fake/bin/oha',
+            spawnSync: () => ({ status: 0, stdout: JSON.stringify({ summary: { average: 0.01, requestsPerSec: 100 }, latencyPercentiles: { p50: 0.01, p95: 0.02 } }), stderr: '' }),
+          }
+        ),
+        /Refusing symlink/
+      );
+    } finally {
+      fs.unlinkSync(path.join(repoDir, '.neckbeard.json'));
+    }
+
+    // Large hyperfine memory_usage_byte array must not overflow call stack
+    const bigMem = new Array(200000).fill(1024 * 1024);
+    bigMem[199999] = 64 * 1024 * 1024;
+    const bigParsed = parseHyperfineExport({
+      results: [{ median: 0.01, mean: 0.01, max: 0.02, memory_usage_byte: bigMem }],
+    });
+    assert.strictEqual(bigParsed.maxRssMb, 64);
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });

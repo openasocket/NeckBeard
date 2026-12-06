@@ -26,3 +26,7 @@ Present the summary clearly with:
 - **Refactor & Code Reuse** (reused vs. new definitions, net lines added/removed)
 - **Security & VIBES Health** (`PreToolUse` blocks, security/TRACE findings identified vs. resolved, PRISM max risk score)
 - **Local Command Center Path** (`~/.config/neckbeard/telemetry/dashboard.html`)
+
+## On-Demand Performance Baselines (Optional)
+
+- Record or compare `p50`/`p95`/`p99` latency and RSS baselines in `.neckbeard.json` via `node <neckbeard-root>/engine/perf-bench.js --record` / `--compare` (raw profiles stay in `.local/neckbeard-bench/`).

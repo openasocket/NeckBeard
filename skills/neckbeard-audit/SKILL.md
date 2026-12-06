@@ -57,3 +57,9 @@ End with:
 - **Math-backed Refactor vs. Rewrite calculation:** evaluate `keep`, `targeted refactor`, or `rewrite from scratch` by explicitly doing the effort/time math: compare **`E_patch`** (`root fixes × affected LOC/callers + hostile-input test time`) against **`E_rewrite`** (`clean minimal LOC to pass all 3 gates + caller migration + full test parity × regression risk`). State that **a rewrite from scratch is exceedingly rare** and only recommend one when the math proves `E_patch > E_rewrite` (e.g., systemic boundary, auth, or concurrency flaws span `> 60%` of the module's LOC or patching cannot close a Must-fix finding). Show the numbers (`affected LOC %`, `estimated refactor effort vs. rewrite effort`).
 - **Inherited-repo remediation offer:** offer a draft `SPEC.md` for all confirmed findings or draft Maestro Auto Run playbooks in `.maestro/playbooks/`. Write nothing unless the user asks. Call a workstream approved only after the user approves it in a later reply.
 - **Not a rerun:** scoring whether later mitigations closed these findings is `/neckbeard-rerun`. Running this command again, including `complete`, re-reads the tree and is not that check.
+
+## On-Demand Local Engines (Optional, Zero Auto-Install)
+
+- **Offline CVE & TinFoil SARIF bridge:** run `node <neckbeard-root>/engine/sarif-osv.js --cve [repo-root]` (offline `$CREW_CONFIG_DIR/datasets/osv-rustsec/` + `cisa-kev-epss/`, zero network I/O) or `--sarif <tinfoil.sarif>` to cross-rank findings on `.neckbeard.json` bridges.
+- **Structural gate & variant scan:** run `node <neckbeard-root>/engine/gate-scan.js` for structural `Safe`/`Fast@Load` checks or `--variant <pattern>` for repo-wide variant search.
+- **Tooling availability check:** run `node <neckbeard-root>/engine/foundry-bridge.js --doctor --json` to inspect installed CLIs and dataset sync state; never auto-install tools.

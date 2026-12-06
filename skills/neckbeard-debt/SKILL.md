@@ -13,6 +13,8 @@ Scan tracked and untracked non-ignored files for risk markers:
 
 If the user names a custom marker (`/neckbeard-debt SECURITY`), search for that instead. Skip hits that are not a deferral. Enforce the accepted-risk boundary from `skills/neckbeard/SKILL.md` without restating its writing rules.
 
+For deterministic automated `illegal-deferral`, `expired-load-trigger`, and `.ai-audit/manifest.json` `unrecorded-decision` detection, optionally run `node <neckbeard-root>/engine/risk-diff.js --debt [repo-root] --json` on demand.
+
 ## Output
 
 One row per marker, grouped by file, with `illegal-deferral` rows first under **Must fix now**:

@@ -250,7 +250,7 @@ function parseOutOfScopeCsv(rawCsv) {
     if (trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed)) {
       throw new Error(`Refusing absolute --out-of-scope pattern "${trimmed}": must be repo-relative`);
     }
-    const posix = trimmed.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+    const posix = trimmed.replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/^(?:\.\/)+/, '');
     if (!posix || posix === '.') {
       throw new Error(`Invalid --out-of-scope pattern "${trimmed}"`);
     }
@@ -295,7 +295,7 @@ function compileOutOfScopeMatcher(pattern) {
   const tokens = [];
   for (let i = 0; i < clean.length; ) {
     if (clean[i] === '*' && clean[i + 1] === '*') {
-      if (clean[i + 2] === '/') {
+      if (clean[i + 2] === '/' && (i === 0 || clean[i - 1] === '/')) {
         tokens.push({ type: 'globstar_slash' });
         i += 3;
       } else {
@@ -1185,6 +1185,10 @@ function scanDebt(repoRoot, opts = {}, deps = {}) {
       skippedFiles += 1;
       continue;
     }
+    if (text.includes('\0')) {
+      skippedFiles += 1;
+      continue;
+    }
     filesScanned += 1;
     scannedBytes += Buffer.byteLength(text, 'utf8');
 
@@ -1358,7 +1362,8 @@ function getGitChangedFiles(repoRoot, opts = {}, env = process.env, spawnImpl = 
     if (ref.startsWith('-') || !SAFE_GIT_REF_RE.test(ref)) {
       throw new Error(`Invalid --base ref "${ref}": must match ${SAFE_GIT_REF_RE.source} and not start with "-"`);
     }
-    const res = runGitSafe(repoRoot, ['diff', '--name-only', '-z', ref, '--'], env, spawnImpl);
+    // Use --no-renames so git mv surfaces BOTH old and new paths (prevents out-of-scope rename bypass).
+    const res = runGitSafe(repoRoot, ['diff', '--no-renames', '--name-only', '-z', ref, '--'], env, spawnImpl);
     if (!res.ok) {
       throw new Error(`git diff failed for --base "${ref}": ${res.error}`);
     }
@@ -1366,18 +1371,18 @@ function getGitChangedFiles(repoRoot, opts = {}, env = process.env, spawnImpl = 
   } else {
     const headCheck = runGitSafe(repoRoot, ['rev-parse', '--verify', 'HEAD'], env, spawnImpl);
     if (headCheck.ok) {
-      const res = runGitSafe(repoRoot, ['diff', '--name-only', '-z', 'HEAD', '--'], env, spawnImpl);
+      const res = runGitSafe(repoRoot, ['diff', '--no-renames', '--name-only', '-z', 'HEAD', '--'], env, spawnImpl);
       if (!res.ok) {
         throw new Error(`git diff failed: ${res.error}`);
       }
       collectNul(res.stdout);
     } else {
-      const unstaged = runGitSafe(repoRoot, ['diff', '--name-only', '-z', '--'], env, spawnImpl);
+      const unstaged = runGitSafe(repoRoot, ['diff', '--no-renames', '--name-only', '-z', '--'], env, spawnImpl);
       if (!unstaged.ok) {
         throw new Error(`git diff failed: ${unstaged.error}`);
       }
       collectNul(unstaged.stdout);
-      const staged = runGitSafe(repoRoot, ['diff', '--name-only', '--cached', '-z', '--'], env, spawnImpl);
+      const staged = runGitSafe(repoRoot, ['diff', '--no-renames', '--name-only', '--cached', '-z', '--'], env, spawnImpl);
       if (!staged.ok) {
         throw new Error(`git diff --cached failed: ${staged.error}`);
       }

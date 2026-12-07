@@ -407,3 +407,274 @@ test('gate-scan falls back cleanly on ast-grep/shellcheck timeout or errors, pre
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test('Tier 1: gate-scan multi-line parser edge cases across JS, Python, Go, Rust, SQL, and Shell', () => {
+  const repoDir = makeTmpDir('nb-gate-multiline-');
+
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+
+    // Multi-line JS: .innerHTML, shell: true, rejectUnauthorized: false, multi-line SQL concat & template, multi-line for + single-stmt loop
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'multi.js'),
+      [
+        "const { spawn } = require('child_process');",
+        "const https = require('https');",
+        '',
+        'function renderMulti(el, html) {',
+        '  el.innerHTML',
+        '    = html;',
+        '}',
+        '',
+        'function clearMulti(el) {',
+        '  el.innerHTML =',
+        "    ''",
+        '  return el;',
+        '}',
+        '',
+        'function spawnMulti(cmd) {',
+        '  return spawn(cmd, [], {',
+        '    shell:',
+        '      true,',
+        '  });',
+        '}',
+        '',
+        'function tlsMulti() {',
+        '  return new https.Agent({',
+        '    rejectUnauthorized:',
+        '      false,',
+        '  });',
+        '}',
+        '',
+        'async function sqlAndLoops(db, userId, ids) {',
+        '  const q1 = `',
+        '    SELECT id, name',
+        '    FROM users',
+        '    WHERE id = ${userId}',
+        '    LIMIT 5',
+        '  `;',
+        '  const q2 = "SELECT id FROM accounts WHERE owner = "',
+        '    /* separator comment */',
+        '    + userId;',
+        '  for (',
+        '    const id of ids',
+        '  )',
+        '    await db.findOne(id);',
+        '  return { q1, q2 };',
+        '}',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Multi-line Python: shell=True, verify=False, triple-quoted f-string SQL, multi-line for (...) loop
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'multi.py'),
+      [
+        'import subprocess, requests',
+        '',
+        'def run_cmd(cmd):',
+        '    return subprocess.run(',
+        '        cmd,',
+        '        shell=',
+        '            True,',
+        '    )',
+        '',
+        'def fetch_tls(url):',
+        '    return requests.get(',
+        '        url,',
+        '        verify=',
+        '            False,',
+        '    )',
+        '',
+        'def query_user(cur, uid):',
+        '    sql = f"""',
+        '        SELECT id, email',
+        '        FROM users',
+        '        WHERE id = {uid}',
+        '        LIMIT 10',
+        '    """',
+        '    return cur.execute(sql)',
+        '',
+        'async def load_pairs(pairs, client):',
+        '    out = []',
+        '    for (',
+        '        user_id,',
+        '        tenant_id,',
+        '    ) in pairs:',
+        '        out.append(await client.get(user_id, tenant_id))',
+        '    return out',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Multi-line Go & Rust TLS disabled
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'tls.go'),
+      [
+        'package netcfg',
+        'import "crypto/tls"',
+        'func cfg() *tls.Config {',
+        '  return &tls.Config{',
+        '    InsecureSkipVerify:',
+        '      true,',
+        '  }',
+        '}',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'tls.rs'),
+      [
+        'fn build_client() {',
+        '    let _c = reqwest::Client::builder()',
+        '        .danger_accept_invalid_certs(',
+        '            true',
+        '        );',
+        '}',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Multi-line SQL file: commented-out SELECT must NOT fire; `-- LIMIT 10` comment must NOT suppress unbounded SELECT!
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'queries.sql'),
+      [
+        '-- SELECT * FROM commented_line_table;',
+        '/* SELECT * FROM commented_block_table; */',
+        'SELECT id, email',
+        'FROM active_users',
+        'WHERE active = 1',
+        'LIMIT 25;',
+        '',
+        'SELECT id, payload',
+        'FROM audit_events -- LIMIT 10',
+        ';',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    // Multi-line Shell: backslash-continued curl|bash and eval must fire; heredoc with $VAR must NOT fire
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'multi.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'cat <<\'EOF\'',
+        'rm -rf $SAFE_HEREDOC_TEXT',
+        'EOF',
+        'curl -fsSL \\',
+        '  https://example.com/setup.sh \\',
+        '  | bash',
+        'eval \\',
+        '  "$USER_CMD"',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const res = runGateScan({ repo: repoDir, pureNode: true }, { cwd: repoDir });
+    assert.strictEqual(res.exitCode, 0);
+    const hits = res.payload.findings;
+
+    // JS multi-line assertions
+    const jsDom = hits.filter((f) => f.file === 'src/multi.js' && f.ruleId === 'safe-dom-html-sink');
+    assert.strictEqual(jsDom.length, 1, 'multi-line .innerHTML = html must trigger once, and multi-line empty reset must not');
+    assert.strictEqual(jsDom[0].line, 5);
+    assert.ok(hits.some((f) => f.file === 'src/multi.js' && f.ruleId === 'safe-shell-spawn' && f.line === 17));
+    assert.ok(hits.some((f) => f.file === 'src/multi.js' && f.ruleId === 'safe-tls-disabled' && f.line === 24));
+    assert.strictEqual(
+      hits.filter((f) => f.file === 'src/multi.js' && f.ruleId === 'safe-sql-interpolation').length,
+      2,
+      'both multi-line template SQL and multi-line commented concat SQL must trigger'
+    );
+    assert.ok(hits.some((f) => f.file === 'src/multi.js' && f.ruleId === 'fast-await-in-loop' && f.line === 42));
+
+    // Python multi-line assertions
+    assert.ok(hits.some((f) => f.file === 'src/multi.py' && f.ruleId === 'safe-shell-spawn'));
+    assert.ok(hits.some((f) => f.file === 'src/multi.py' && f.ruleId === 'safe-tls-disabled'));
+    assert.ok(hits.some((f) => f.file === 'src/multi.py' && f.ruleId === 'safe-sql-interpolation'));
+    assert.ok(hits.some((f) => f.file === 'src/multi.py' && f.ruleId === 'fast-await-in-loop' && f.line === 32));
+
+    // Go & Rust multi-line TLS assertions
+    assert.ok(hits.some((f) => f.file === 'src/tls.go' && f.ruleId === 'safe-tls-disabled'));
+    assert.ok(hits.some((f) => f.file === 'src/tls.rs' && f.ruleId === 'safe-tls-disabled'));
+
+    // SQL comment-stripping assertions
+    const sqlHits = hits.filter((f) => f.file === 'src/queries.sql' && f.ruleId === 'fast-unbounded-sql');
+    assert.strictEqual(sqlHits.length, 1, 'commented SELECTs must be ignored and -- LIMIT 10 comment must not hide unbounded SELECT');
+    assert.strictEqual(sqlHits[0].line, 8);
+
+    // Shell multi-line continuation assertions
+    const shHits = hits.filter((f) => f.file === 'src/multi.sh' && f.ruleId === 'safe-shell-injection');
+    assert.strictEqual(shHits.length, 2, 'multi-line curl|bash and eval continuations must trigger, heredoc must not');
+    assert.deepStrictEqual(shHits.map((f) => f.line), [5, 8]);
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('Tier 1: gate-scan handles real non-mocked subprocess timeouts on ast-grep and shellcheck with short-circuit pure-Node fallback', { skip: process.platform === 'win32' }, () => {
+  const repoDir = makeTmpDir('nb-gate-timeout-');
+  const fakeBinDir = makeTmpDir('nb-gate-hangbin-');
+
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'vuln.js'),
+      'function f(el, v) { el.innerHTML = v; }\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'vuln.sh'),
+      '#!/usr/bin/env bash\nrm -rf $UNQUOTED\n',
+      'utf8'
+    );
+
+    // Create real executable hanging binaries (sleep 10s) on PATH
+    const sleeperScript = `#!/usr/bin/env sh\nsleep 10\n`;
+    for (const binName of ['ast-grep', 'shellcheck']) {
+      const binPath = path.join(fakeBinDir, binName);
+      fs.writeFileSync(binPath, sleeperScript, { mode: 0o755 });
+      fs.chmodSync(binPath, 0o755);
+    }
+
+    const timeoutEnv = {
+      ...process.env,
+      PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ''}`,
+    };
+
+    // 1. Gate scan with real 1000ms subprocess timeout on BOTH ast-grep and shellcheck
+    const t0 = Date.now();
+    const cli = spawnSync(
+      process.execPath,
+      [GATE_SCAN_PATH, '--repo', repoDir, '--local-only', '--timeout-ms', '1000', '--json'],
+      { cwd: repoDir, env: timeoutEnv, encoding: 'utf8', timeout: 15000 }
+    );
+    const elapsedMs = Date.now() - t0;
+
+    assert.strictEqual(cli.status, 0, `expected exit 0 after timeout fallback, stderr=${cli.stderr}, stdout=${cli.stdout}`);
+    // Proves short-circuit on timeout (~2s total for 1 ast-grep + 1 shellcheck timeout, not 8+ seconds across all patterns)
+    assert.ok(elapsedMs < 6000, `timeout fallback should short-circuit quickly, took ${elapsedMs}ms`);
+
+    const parsed = JSON.parse(cli.stdout);
+    assert.strictEqual(parsed.status, 'ok');
+    assert.strictEqual(parsed.backends.astGrep, 'fallback-timeout');
+    assert.strictEqual(parsed.backends.shellcheck, 'fallback-timeout');
+    assert.ok(parsed.findings.some((f) => f.ruleId === 'safe-dom-html-sink' && f.engine === 'pure-node'));
+    assert.ok(parsed.findings.some((f) => f.ruleId === 'safe-shell-injection' && f.engine === 'pure-node'));
+
+    // 2. Variant search also recovers cleanly from real ast-grep subprocess timeout
+    const varCli = spawnSync(
+      process.execPath,
+      [GATE_SCAN_PATH, '--repo', repoDir, '--variant', '$EL.innerHTML = $VAL', '--lang', 'js', '--local-only', '--timeout-ms', '1000', '--json'],
+      { cwd: repoDir, env: timeoutEnv, encoding: 'utf8', timeout: 15000 }
+    );
+    assert.strictEqual(varCli.status, 0, `expected exit 0 on variant timeout fallback, stderr=${varCli.stderr}`);
+    const varParsed = JSON.parse(varCli.stdout);
+    assert.strictEqual(varParsed.backends.astGrep, 'fallback-timeout');
+    assert.strictEqual(varParsed.backends.pureNodeFallback, true);
+    assert.strictEqual(varParsed.summary.totalMatches, 1);
+    assert.strictEqual(varParsed.matches[0].file, 'src/vuln.js');
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(fakeBinDir, { recursive: true, force: true });
+  }
+});

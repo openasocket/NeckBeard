@@ -492,3 +492,111 @@ test('hostile security checks: rejects symlinked repo/output/store paths, scrubs
     fs.rmSync(cfgHome, { recursive: true, force: true });
   }
 });
+
+test('Tier 1: risk-diff handles file renames, deletes, binary files, and complex path globs', () => {
+  const repoDir = makeTmpDir('nb-risk-tier1-');
+  const cfgHome = makeTmpDir('nb-risk-tier1-xdg-');
+  const env = { ...process.env, XDG_CONFIG_HOME: cfgHome };
+
+  try {
+    const git = initGitRepo(repoDir);
+    fs.mkdirSync(path.join(repoDir, 'config', 'nested'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'src', 'v1'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'assets'), { recursive: true });
+
+    fs.writeFileSync(path.join(repoDir, 'config', 'auth.js'), "const jwt = require('jsonwebtoken');\nmodule.exports = { jwt };\n");
+    fs.writeFileSync(path.join(repoDir, 'src', 'v1', 'api-users.js'), "app.get('/users', (req, res) => res.json([]));\n");
+    fs.writeFileSync(path.join(repoDir, 'src', 'v1', 'drop-me.js'), "const { execFileSync } = require('child_process');\n// risk: cache, safe below 1000 rps, revisit at 1000 rps\nexecFileSync('true');\n");
+    fs.writeFileSync(path.join(repoDir, 'src', 'v1', 'unstaged-delete.js'), '// risk: queue, safe now, revisit at 5000 rps\nmodule.exports = 1;\n');
+    // Binary files: standard binary extension (.png) + source extension (.js) containing NUL bytes & fake risk text
+    fs.writeFileSync(path.join(repoDir, 'assets', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]));
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'v1', 'binary-payload.js'),
+      Buffer.concat([Buffer.from([0x00, 0x01, 0x02, 0x03]), Buffer.from('\n// risk: skip authorization check in binary blob\n')])
+    );
+
+    writeProjectConfig(repoDir, {
+      load: '250 rps',
+      boundaries: buildBoundaryMap(repoDir),
+    }, env);
+
+    git(['add', '.']);
+    git(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed tier1 fixture']);
+
+    // 1. File rename out of out-of-scope dir (`git mv config/auth.js src/v1/auth-moved.js`)
+    // Must surface BOTH old path (config/auth.js) and new path (src/v1/auth-moved.js) so out-of-scope cannot be bypassed!
+    git(['mv', 'config/auth.js', 'src/v1/auth-moved.js']);
+
+    // 2. Staged delete (`git rm`) + unstaged delete (`fs.unlinkSync`) + binary file modification
+    git(['rm', '-q', 'src/v1/drop-me.js']);
+    fs.unlinkSync(path.join(repoDir, 'src', 'v1', 'unstaged-delete.js'));
+    fs.writeFileSync(path.join(repoDir, 'assets', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]));
+
+    const bdiffRes = runRiskDiff(
+      [
+        '--boundary-diff', repoDir,
+        '--out-of-scope', 'config/**,assets/*.png,src/v?/drop-*.js',
+        '--fail-on-out-of-scope',
+        '--json',
+      ],
+      { env, cwd: repoDir }
+    );
+    assert.strictEqual(bdiffRes.exitCode, 1);
+    assert.strictEqual(bdiffRes.payload.outOfScope.violated, true);
+
+    const violatedFiles = bdiffRes.payload.outOfScope.violations.map((v) => v.file).sort();
+    assert.deepStrictEqual(violatedFiles, ['assets/logo.png', 'config/auth.js', 'src/v1/drop-me.js']);
+
+    // Boundary diff tracks both renamed sink (-old +new) and deleted sink (-removed)
+    assert.ok(bdiffRes.payload.removed.includes('config/auth.js->auth'), 'rename removes old sink path');
+    assert.ok(bdiffRes.payload.added.includes('src/v1/auth-moved.js->auth'), 'rename adds new sink path');
+    assert.ok(bdiffRes.payload.removed.includes('src/v1/drop-me.js->proc'), 'delete removes old exec sink');
+
+    // 3. --debt skips binary files (both .png and NUL-byte .js) and unstaged deleted tracked files cleanly
+    const debtRes = runRiskDiff(['--debt', repoDir, '--json'], { env, cwd: repoDir });
+    assert.strictEqual(debtRes.exitCode, 0);
+    assert.strictEqual(debtRes.payload.summary.total, 0, 'binary NUL-byte .js and deleted files must emit 0 debt markers');
+    assert.ok(debtRes.payload.summary.skippedFiles >= 2, `expected binary + deleted files skipped, got ${debtRes.payload.summary.skippedFiles}`);
+
+    // 4. Complex path glob matching unit tests (multi-globstar, ?, trailing dir, normalization, non-slash globstar)
+    const patterns = parseOutOfScopeCsv('a/**/b/**/c/*.ts, **/secret?.env, src/v?/api-*.js, foo**/bar.js, d/**/e/, config\\\\nested//*.js, ./locked/');
+    const globChecks = [
+      // Multi-globstar `a/**/b/**/c/*.ts`
+      ['a/b/c/index.ts', true],
+      ['a/x/y/b/z/c/index.ts', true],
+      ['a/x/b/c/sub/index.ts', false], // single * does not cross /
+      ['a/x/b/c/index.js', false],
+      // Leading globstar + ? `**/secret?.env`
+      ['secret1.env', true],
+      ['deep/dir/secretA.env', true],
+      ['deep/dir/secret12.env', false], // ? matches exactly 1 char
+      ['deep/dir/secret/.env', false], // ? does not match /
+      // `src/v?/api-*.js`
+      ['src/v1/api-users.js', true],
+      ['src/v2/api-.js', true],
+      ['src/v10/api-users.js', false],
+      ['src/v1/sub/api-users.js', false],
+      // Non-slash-preceded `foo**/bar.js` must still require `/` before `bar.js`
+      ['foo/bar.js', true],
+      ['foobar/bar.js', true],
+      ['foo/x/y/bar.js', true],
+      ['foobar.js', false],
+      // Directory globstar `d/**/e/`
+      ['d/e/file.txt', true],
+      ['d/x/y/e/deep/file.txt', true],
+      ['d/e.txt', false],
+      // Normalized backslashes, duplicate slashes, and ./ prefix
+      ['config/nested/db.js', true],
+      ['locked/file.js', true],
+      ['locked-other/file.js', false],
+    ];
+
+    for (const [filePath, expected] of globChecks) {
+      const m = matchOutOfScope([filePath], patterns);
+      assert.strictEqual(m.violated, expected, `expected matchOutOfScope([${JSON.stringify(filePath)}]) === ${expected}`);
+    }
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(cfgHome, { recursive: true, force: true });
+  }
+});

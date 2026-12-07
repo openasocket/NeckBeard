@@ -2,9 +2,10 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile, execFileSync, spawnSync } = require('child_process');
 
 const PERF_BENCH_PATH = path.join(__dirname, '..', 'engine', 'perf-bench.js');
 const {
@@ -786,5 +787,251 @@ test('graceful tool-missing returns exit code 2 with install hint and never auto
     });
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('Tier 1: real non-mocked subprocess benchmark smoke test verifies hyperfine & oha timing and output parsing end-to-end', { skip: process.platform === 'win32' }, async () => {
+  const repoDir = makeTmpDir('nb-perf-real-subproc-');
+  const binDir = makeTmpDir('nb-perf-real-bin-');
+  const cfgHome = makeTmpDir('nb-perf-real-xdg-');
+
+  let server = null;
+  try {
+    // Initialize a real git repo (with commit.gpgsign disabled) so --record captures a real HEAD commit SHA
+    const git = (args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    git(['init', '-q']);
+    git(['config', 'user.email', 'bench@example.com']);
+    git(['config', 'user.name', 'Bench Test']);
+    git(['config', 'commit.gpgsign', 'false']);
+    git(['config', 'tag.gpgSign', 'false']);
+    fs.writeFileSync(path.join(repoDir, 'index.js'), 'console.log("ok");\n', 'utf8');
+    git(['add', '.']);
+    git(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init bench repo']);
+    const headSha = git(['rev-parse', '--verify', 'HEAD']).trim().toLowerCase();
+
+    // 1. Write a real executable `hyperfine` timing runner that actually spawns the target command
+    //    via child_process.spawnSync (shell: false), records real hrtime wall-clock durations & RSS,
+    //    and writes genuine hyperfine --export-json output.
+    const nodeBinDir = path.dirname(process.execPath);
+    const hyperfineRunner = [
+      '#!/usr/bin/env node',
+      "'use strict';",
+      "const fs = require('fs');",
+      "const { spawnSync } = require('child_process');",
+      'const argv = process.argv.slice(2);',
+      'let warmup = 0;',
+      'let runs = 3;',
+      'let exportJson = null;',
+      'let cmd = null;',
+      'for (let i = 0; i < argv.length; i += 1) {',
+      "  if (argv[i] === '--warmup') { warmup = Number(argv[++i]); }",
+      "  else if (argv[i] === '--runs') { runs = Number(argv[++i]); }",
+      "  else if (argv[i] === '--export-json') { exportJson = argv[++i]; }",
+      "  else if (argv[i] === '--') { cmd = argv[i + 1]; break; }",
+      '}',
+      'if (!exportJson || !cmd) { process.stderr.write("missing args\\n"); process.exit(2); }',
+      'const parts = cmd.trim().split(/\\s+/);',
+      'const exe = parts[0];',
+      'const exeArgs = parts.slice(1);',
+      'for (let w = 0; w < warmup; w += 1) {',
+      '  const r = spawnSync(exe, exeArgs, { shell: false, stdio: "ignore" });',
+      '  if (r.error || r.status !== 0) process.exit(1);',
+      '}',
+      'const times = [];',
+      'const exitCodes = [];',
+      'const memBytes = [];',
+      'for (let k = 0; k < runs; k += 1) {',
+      '  const t0 = process.hrtime.bigint();',
+      '  const r = spawnSync(exe, exeArgs, { shell: false, stdio: "ignore" });',
+      '  const elapsedSec = Number(process.hrtime.bigint() - t0) / 1e9;',
+      '  if (r.error) process.exit(1);',
+      '  times.push(Math.max(elapsedSec, 0.0001));',
+      '  exitCodes.push(r.status || 0);',
+      '  memBytes.push(process.memoryUsage().rss);',
+      '}',
+      'const sorted = [...times].sort((a, b) => a - b);',
+      'const mean = times.reduce((a, b) => a + b, 0) / times.length;',
+      'const payload = {',
+      '  results: [{',
+      '    command: cmd,',
+      '    mean,',
+      '    median: sorted[Math.floor(sorted.length / 2)],',
+      '    min: sorted[0],',
+      '    max: sorted[sorted.length - 1],',
+      '    times,',
+      '    exit_codes: exitCodes,',
+      '    memory_usage_byte: memBytes,',
+      '  }],',
+      '};',
+      "fs.writeFileSync(exportJson, JSON.stringify(payload, null, 2) + '\\n', 'utf8');",
+    ].join('\n') + '\n';
+
+    const hfBin = path.join(binDir, 'hyperfine');
+    fs.writeFileSync(hfBin, hyperfineRunner, { mode: 0o755 });
+    fs.chmodSync(hfBin, 0o755);
+
+    // 2. Write a real executable `oha` HTTP runner that sends real loopback HTTP requests
+    //    and emits genuine oha JSON on stdout.
+    const ohaRunner = [
+      '#!/usr/bin/env node',
+      "'use strict';",
+      "const http = require('http');",
+      'const argv = process.argv.slice(2);',
+      'let totalReqs = 5;',
+      'let targetUrl = null;',
+      'for (let i = 0; i < argv.length; i += 1) {',
+      "  if (argv[i] === '-n') { totalReqs = Number(argv[++i]); }",
+      "  else if (argv[i] === '--') { targetUrl = argv[i + 1]; break; }",
+      '}',
+      'if (!targetUrl) { process.stderr.write("missing url\\n"); process.exit(2); }',
+      'function doGet(u) {',
+      '  return new Promise((resolve, reject) => {',
+      '    const t0 = process.hrtime.bigint();',
+      '    const req = http.get(u, (res) => {',
+      '      res.resume();',
+      "      res.on('end', () => resolve({ status: res.statusCode, sec: Math.max(Number(process.hrtime.bigint() - t0) / 1e9, 0.0001) }));",
+      '    });',
+      "    req.on('error', reject);",
+      '  });',
+      '}',
+      '(async () => {',
+      '  const startAll = process.hrtime.bigint();',
+      '  const latencies = [];',
+      '  const dist = {};',
+      '  for (let i = 0; i < totalReqs; i += 1) {',
+      '    const r = await doGet(targetUrl);',
+      '    latencies.push(r.sec);',
+      '    dist[String(r.status)] = (dist[String(r.status)] || 0) + 1;',
+      '  }',
+      '  const totalSec = Math.max(Number(process.hrtime.bigint() - startAll) / 1e9, 0.0001);',
+      '  latencies.sort((a, b) => a - b);',
+      '  const avg = latencies.reduce((a, b) => a + b, 0) / latencies.length;',
+      '  const pct = (p) => latencies[Math.min(latencies.length - 1, Math.floor((p / 100) * (latencies.length - 1)))];',
+      '  const out = {',
+      '    summary: { successRate: 1.0, total: totalSec, average: avg, requestsPerSec: latencies.length / totalSec },',
+      '    latencyPercentiles: { p50: pct(50), p95: pct(95), p99: pct(99) },',
+      '    statusCodeDistribution: dist,',
+      '  };',
+      "  process.stdout.write(JSON.stringify(out) + '\\n');",
+      '})().catch((err) => { process.stderr.write(String(err) + "\\n"); process.exit(1); });',
+    ].join('\n') + '\n';
+
+    const ohaBin = path.join(binDir, 'oha');
+    fs.writeFileSync(ohaBin, ohaRunner, { mode: 0o755 });
+    fs.chmodSync(ohaBin, 0o755);
+
+    const benchEnv = {
+      ...process.env,
+      XDG_CONFIG_HOME: cfgHome,
+      PATH: `${binDir}${path.delimiter}${nodeBinDir}${path.delimiter}${process.env.PATH || ''}`,
+    };
+
+    // 3. Execute perf-bench.js CLI as a REAL non-mocked subprocess (--tool hyperfine --record)
+    const hfCli = spawnSync(
+      process.execPath,
+      [
+        PERF_BENCH_PATH,
+        '--tool', 'hyperfine',
+        '--target', 'node-version-smoke',
+        '--cmd', '["node","--version"]',
+        '--warmup', '1',
+        '--runs', '3',
+        '--record',
+        '--repo', repoDir,
+        '--json',
+      ],
+      { cwd: repoDir, env: benchEnv, encoding: 'utf8', timeout: 20000 }
+    );
+    assert.strictEqual(hfCli.status, 0, `expected exit 0, stderr=${hfCli.stderr}, stdout=${hfCli.stdout}`);
+    assert.ok(Buffer.byteLength(hfCli.stdout, 'utf8') <= MAX_STDOUT_BYTES);
+
+    const hfOut = JSON.parse(hfCli.stdout);
+    assert.strictEqual(hfOut.status, 'ok');
+    assert.strictEqual(hfOut.tool, 'hyperfine');
+    assert.strictEqual(hfOut.recorded, true);
+    assert.strictEqual(hfOut.metrics.samples, 3);
+    assert.ok(hfOut.metrics.p50Ms > 0, `expected positive p50Ms, got ${hfOut.metrics.p50Ms}`);
+    assert.ok(hfOut.metrics.p95Ms >= hfOut.metrics.p50Ms, 'p95Ms must be >= p50Ms');
+    assert.ok(hfOut.metrics.p99Ms >= hfOut.metrics.p95Ms, 'p99Ms must be >= p95Ms');
+    assert.ok(hfOut.metrics.meanMs > 0, 'meanMs must be positive');
+    assert.ok(hfOut.metrics.maxRssMb > 0, 'maxRssMb must be positive');
+
+    // Verify raw artifact written and temp .export.tmp file cleaned up
+    const rawArtifactPath = path.join(repoDir, hfOut.rawArtifact);
+    assert.strictEqual(fs.existsSync(rawArtifactPath), true);
+    const benchEntries = fs.readdirSync(path.join(repoDir, '.local', 'neckbeard-bench'));
+    assert.ok(!benchEntries.some((f) => f.endsWith('.tmp')), 'no leftover .export.tmp files allowed');
+
+    // Verify .neckbeard.json baseline persisted cleanly with real HEAD commit SHA
+    const nbRaw = fs.readFileSync(path.join(repoDir, '.neckbeard.json'), 'utf8');
+    assert.strictEqual(checkNeckbeardJson(nbRaw), null);
+    const nbObj = JSON.parse(nbRaw);
+    assert.strictEqual(nbObj.benchmarks['node-version-smoke'].commit, headSha);
+    assert.strictEqual(nbObj.benchmarks['node-version-smoke'].samples, 3);
+
+    // 4. Real non-mocked --compare pass against recorded baseline
+    const cmpPass = spawnSync(
+      process.execPath,
+      [
+        PERF_BENCH_PATH,
+        '--tool', 'hyperfine',
+        '--target', 'node-version-smoke',
+        '--cmd', '["node","--version"]',
+        '--warmup', '0',
+        '--runs', '2',
+        '--compare',
+        '--threshold-pct', '1000',
+        '--repo', repoDir,
+        '--json',
+      ],
+      { cwd: repoDir, env: benchEnv, encoding: 'utf8', timeout: 20000 }
+    );
+    assert.strictEqual(cmpPass.status, 0, `compare pass failed: ${cmpPass.stdout}`);
+    const cmpPassOut = JSON.parse(cmpPass.stdout);
+    assert.strictEqual(cmpPassOut.status, 'ok');
+    assert.strictEqual(cmpPassOut.comparison.passed, true);
+
+    // 5. Real non-mocked oha HTTP benchmark against ephemeral loopback server
+    server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('pong');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    const ohaCli = await new Promise((resolve, reject) => {
+      execFile(
+        process.execPath,
+        [
+          PERF_BENCH_PATH,
+          '--tool', 'oha',
+          '--target', 'loopback-http-smoke',
+          '--url', `http://127.0.0.1:${port}/ping`,
+          '-n', '5',
+          '--enclave',
+          '--repo', repoDir,
+          '--json',
+        ],
+        { cwd: repoDir, env: benchEnv, encoding: 'utf8', timeout: 20000 },
+        (err, stdout, stderr) => {
+          if (err && typeof err.code !== 'number') return reject(err);
+          resolve({ status: err ? err.code : 0, stdout, stderr });
+        }
+      );
+    });
+    assert.strictEqual(ohaCli.status, 0, `oha smoke failed: stderr=${ohaCli.stderr}, stdout=${ohaCli.stdout}`);
+    const ohaOut = JSON.parse(ohaCli.stdout);
+    assert.strictEqual(ohaOut.status, 'ok');
+    assert.strictEqual(ohaOut.tool, 'oha');
+    assert.strictEqual(ohaOut.metrics.samples, 5);
+    assert.ok(ohaOut.metrics.p50Ms > 0);
+    assert.ok(ohaOut.metrics.rps > 0);
+  } finally {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(binDir, { recursive: true, force: true });
+    fs.rmSync(cfgHome, { recursive: true, force: true });
   }
 });

@@ -1486,8 +1486,14 @@ function parsePackageLock(rawText) {
   const add = (name, version) => {
     if (deps.length >= MAX_PACKAGES_PER_MANIFEST) return;
     if (typeof name !== 'string' || typeof version !== 'string') return;
-    const n = name.trim();
-    const v = version.trim();
+    let n = name.trim();
+    let v = version.trim();
+    // Unwrap npm v1 alias specifiers like `"my-alias": { "version": "npm:lodash@4.17.20" }`.
+    const aliasMatch = /^npm:(@?[^@\s]+)@([^\s]+)$/.exec(v);
+    if (aliasMatch) {
+      n = aliasMatch[1].trim();
+      v = aliasMatch[2].trim();
+    }
     if (!n || !v) return;
     const key = `${n.toLowerCase()}@${v}`;
     if (seen.has(key)) return;
@@ -1579,21 +1585,41 @@ function parseCargoLock(rawText) {
 function parseRequirementsTxt(rawText) {
   const deps = [];
   const seen = new Set();
-  const lines = String(rawText || '').split(/\r?\n/);
+  const rawLines = String(rawText || '').split(/\r?\n/);
 
-  for (const rawLine of lines) {
+  // Join backslash-continued lines (common in pip-compile / hashed requirements.txt).
+  const logicalLines = [];
+  let buf = '';
+  for (const rawLine of rawLines) {
+    const trimmedRight = rawLine.replace(/\s+$/, '');
+    if (!buf && trimmedRight.trimStart().startsWith('#')) {
+      continue;
+    }
+    if (trimmedRight.endsWith('\\')) {
+      buf += trimmedRight.slice(0, -1) + ' ';
+      continue;
+    }
+    buf += rawLine;
+    logicalLines.push(buf);
+    buf = '';
+  }
+  if (buf.trim()) logicalLines.push(buf);
+
+  for (const rawLine of logicalLines) {
     if (deps.length >= MAX_PACKAGES_PER_MANIFEST) break;
-    // Strip inline comments, trailing line continuation, and environment markers.
-    const noComment = rawLine.replace(/(?:^|\s)#.*$/, '').replace(/\\$/, '').trim();
+    // Strip inline comments and environment markers.
+    const noComment = rawLine.replace(/(?:^|\s)#.*$/, '').trim();
     if (!noComment || noComment.startsWith('-')) continue;
     const spec = noComment.split(';')[0].trim();
     if (!spec || spec.includes('://') || spec.startsWith('git+')) continue;
 
-    // Match pinned versions like `requests[security]==2.31.0` or `urllib3===1.26.18`.
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*(?:===|==)\s*([A-Za-z0-9.+!_-]+)/.exec(spec);
+    // Match pinned versions like `requests[security,socks]==2.31.0`, `requests [security] == 2.31.0`, or `urllib3===1.26.18`.
+    // Require version token to end cleanly (whitespace, comma, or EOL) so wildcards like `==2.31.*` are not truncated.
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:===|==)\s*([A-Za-z0-9.+!_-]+)(?=$|\s|,)/.exec(spec);
     if (!m) continue;
     const name = m[1].trim();
     const version = m[2].trim();
+    if (!version || version.endsWith('.')) continue;
     const key = `${normalizePackageName('pypi', name)}@${version}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1631,10 +1657,12 @@ function collectRepoDependencies(repoRoot) {
 
 function parseVersionParts(rawVer) {
   let cleaned = String(rawVer || '').trim().replace(/^v(?=\d)/i, '').split('+')[0];
-  // Normalize PEP 440 attached prerelease suffixes (e.g. 2.0.0rc1 -> 2.0.0-rc.1).
-  cleaned = cleaned.replace(/(\d)(?:\.)?(alpha|beta|rc|dev|a|b)(\d*)$/i, (_, d, tag, num) => (
-    num ? `${d}-${tag.toLowerCase()}.${num}` : `${d}-${tag.toLowerCase()}`
-  ));
+  // Normalize PEP 440 attached prerelease suffixes (e.g. 2.0.0rc1 -> 2.0.0-rc.1) only when no SemVer hyphen exists.
+  if (!cleaned.includes('-')) {
+    cleaned = cleaned.replace(/(\d)(?:\.)?(alpha|beta|rc|dev|a|b)(\d*)$/i, (_, d, tag, num) => (
+      num ? `${d}-${tag.toLowerCase()}.${num}` : `${d}-${tag.toLowerCase()}`
+    ));
+  }
   const dashIdx = cleaned.indexOf('-');
   const mainPart = dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned;
   const prePart = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : '';
@@ -1657,7 +1685,9 @@ function compareVersions(a, b) {
     const vb = i < pb.nums.length ? pb.nums[i] : 0;
     if (va === vb) continue;
     if (typeof va === 'number' && typeof vb === 'number') return va < vb ? -1 : 1;
-    return String(va).localeCompare(String(vb));
+    const sa = String(va);
+    const sb = String(vb);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
   }
   if (pa.pre.length === 0 && pb.pre.length === 0) return 0;
   if (pa.pre.length === 0) return 1;
@@ -1672,7 +1702,9 @@ function compareVersions(a, b) {
     if (typeof va === 'number' && typeof vb === 'number') return va < vb ? -1 : 1;
     if (typeof va === 'number') return -1;
     if (typeof vb === 'number') return 1;
-    return String(va).localeCompare(String(vb));
+    const sa = String(va);
+    const sb = String(vb);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
   }
   return 0;
 }

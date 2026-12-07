@@ -1212,6 +1212,8 @@ function scanAwaitInLoopsPython(codeOnly, origLines, fileRel, findings) {
   const lines = codeOnly.split('\n');
   // stack entries: { indent: number, kind: 'loop'|'fn' }
   const blockStack = [];
+  let pendingLoopIndent = null;
+  let pendingParenDepth = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i];
@@ -1221,6 +1223,23 @@ function scanAwaitInLoopsPython(codeOnly, origLines, fileRel, findings) {
     let indent = 0;
     while (indent < raw.length && (raw[indent] === ' ' || raw[indent] === '\t')) {
       indent += raw[indent] === '\t' ? 4 : 1;
+    }
+
+    if (pendingLoopIndent !== null) {
+      for (const ch of trimmed) {
+        if (ch === '(' || ch === '[' || ch === '{') pendingParenDepth += 1;
+        else if (ch === ')' || ch === ']' || ch === '}') pendingParenDepth = Math.max(0, pendingParenDepth - 1);
+      }
+      if (pendingParenDepth === 0 && trimmed.endsWith(':')) {
+        blockStack.push({ indent: pendingLoopIndent, kind: 'loop' });
+        pendingLoopIndent = null;
+        continue;
+      }
+      if (pendingParenDepth === 0 && !trimmed.endsWith('\\')) {
+        pendingLoopIndent = null;
+      } else {
+        continue;
+      }
     }
 
     while (blockStack.length > 0 && indent <= blockStack[blockStack.length - 1].indent) {
@@ -1237,6 +1256,18 @@ function scanAwaitInLoopsPython(codeOnly, origLines, fileRel, findings) {
     if (/^(?:for|while)\b.*:\s*$/.test(trimmed)) {
       blockStack.push({ indent, kind: 'loop' });
       continue;
+    }
+    if (/^(?:for|while)\b/.test(trimmed)) {
+      let depth = 0;
+      for (const ch of trimmed) {
+        if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+        else if (ch === ')' || ch === ']' || ch === '}') depth = Math.max(0, depth - 1);
+      }
+      if (depth > 0 || trimmed.endsWith('\\')) {
+        pendingLoopIndent = indent;
+        pendingParenDepth = depth;
+        continue;
+      }
     }
 
     const inLoop = (() => {
@@ -1320,11 +1351,23 @@ function scanAwaitInLoopsRust(codeOnly, origLines, fileRel, findings) {
 
 function scanShellPureNode(source, fileRel, options = {}) {
   const findings = [];
-  const lines = source.split(/\r?\n/);
+  const rawLines = source.split(/\r?\n/);
+  // Join backslash-continued shell lines outside comments and heredocs while preserving start line numbers.
+  const logicalLines = [];
   let heredocEnd = null;
+  let acc = '';
+  let accStartLine = 0;
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i];
+  const flushAcc = () => {
+    if (accStartLine > 0) {
+      logicalLines.push({ lineNum: accStartLine, text: acc });
+      acc = '';
+      accStartLine = 0;
+    }
+  };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const rawLine = rawLines[i];
     const trimmed = rawLine.trim();
 
     if (heredocEnd) {
@@ -1332,13 +1375,34 @@ function scanShellPureNode(source, fileRel, options = {}) {
       continue;
     }
 
-    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (!accStartLine && (!trimmed || trimmed.startsWith('#'))) continue;
 
     // Detect heredoc start `<<EOF` / `<<'EOF'` / `<<-EOF`
     const hdMatch = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/.exec(rawLine);
     if (hdMatch) {
       heredocEnd = hdMatch[1];
     }
+
+    if (!accStartLine) accStartLine = i + 1;
+    const trimmedRight = rawLine.replace(/[ \t]+$/, '');
+    // Count trailing consecutive backslashes; an odd count indicates line continuation.
+    let bsCount = 0;
+    for (let b = trimmedRight.length - 1; b >= 0 && trimmedRight[b] === '\\'; b -= 1) {
+      bsCount += 1;
+    }
+    if (bsCount % 2 === 1 && !heredocEnd) {
+      acc += (acc ? ' ' : '') + trimmedRight.slice(0, -1);
+      continue;
+    }
+    acc += (acc ? ' ' : '') + rawLine;
+    flushAcc();
+  }
+  flushAcc();
+
+  for (let i = 0; i < logicalLines.length; i += 1) {
+    const { lineNum, text: rawLine } = logicalLines[i];
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
 
     // Strip inline unquoted # comments
     let active = '';
@@ -1367,7 +1431,6 @@ function scanShellPureNode(source, fileRel, options = {}) {
       active += c;
     }
 
-    const lineNum = i + 1;
     let flagged = false;
 
     // 1. Pipe remote download directly to shell (linear O(L), zero ReDoS)
@@ -1522,7 +1585,8 @@ function scanSourcePureNode(source, fileRel, lang, options = {}) {
 
   if (lang === 'sql') {
     if (ruleEnabled('fast-unbounded-sql')) {
-      const stmts = source.split(';');
+      const { codeOnly: sqlCode } = stripCommentsAndExtractLiterals(source, 'sql');
+      const stmts = sqlCode.split(';');
       let lineCursor = 1;
       for (const stmt of stmts) {
         if (looksLikeSqlStatement(stmt) === 'SELECT' && !isBoundedSelectSql(stmt)) {
@@ -1548,54 +1612,73 @@ function scanSourcePureNode(source, fileRel, lang, options = {}) {
 
   const { codeOnly, literals } = stripCommentsAndExtractLiterals(source, lang);
   const codeLines = codeOnly.split('\n');
+  const lineStarts = [0];
+  for (let p = 0; p < codeOnly.length; p += 1) {
+    if (codeOnly[p] === '\n') lineStarts.push(p + 1);
+  }
+  const indexToLineCol = (idx) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      if (lineStarts[mid] <= idx) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const lineIdx = Math.max(0, hi);
+    return { line: lineIdx + 1, col: idx - lineStarts[lineIdx] + 1 };
+  };
 
-  // 1. Safe: dynamic .innerHTML / .outerHTML sinks (js, ts)
+  // 1. Safe: dynamic .innerHTML / .outerHTML sinks (js, ts) — supports single-line and multi-line assignments
   if (ruleEnabled('safe-dom-html-sink')) {
-    const domRe = /\.(?:innerHTML|outerHTML)\s*\+?=(?!=)/;
-    for (let i = 0; i < codeLines.length; i += 1) {
-      const m = domRe.exec(codeLines[i]);
-      if (!m) continue;
-      const orig = origLines[i] || '';
-      const afterEq = orig.slice(m.index + m[0].length).trim();
+    const domRe = /\.(?:innerHTML|outerHTML)\s*\+?=(?!=)/g;
+    let m;
+    while ((m = domRe.exec(codeOnly)) !== null) {
+      const afterCode = codeOnly.slice(m.index + m[0].length, m.index + m[0].length + 128);
       // Allow explicit static empty reset `.innerHTML = ''` / `""` / `` ``
-      if (/^(?:''|""|``)\s*;?\s*(?:\/\/.*)?$/.test(afterEq)) continue;
-      findings.push(makeFinding('safe-dom-html-sink', fileRel, i + 1, m.index + 1, orig, 'pure-node'));
+      if (/^\s*(?:''|""|``)[ \t]*(?:;|$|\r?\n|\})/.test(afterCode)) continue;
+      const { line, col } = indexToLineCol(m.index);
+      findings.push(makeFinding('safe-dom-html-sink', fileRel, line, col, origLines[line - 1] || '', 'pure-node'));
     }
   }
 
-  // 2. Safe: shell: true process spawns (js, ts, py)
+  // 2. Safe: shell: true process spawns (js, ts, py) — supports multi-line option/arg formatting
   if (ruleEnabled('safe-shell-spawn')) {
-    const jsShellRe = /\bshell\s*:\s*true\b/;
-    const pyShellRe = /\bshell\s*=\s*True\b|\bos\.system\s*\(/;
-    for (let i = 0; i < codeLines.length; i += 1) {
-      const re = lang === 'py' ? pyShellRe : jsShellRe;
-      const m = re.exec(codeLines[i]);
-      if (m) {
-        findings.push(makeFinding('safe-shell-spawn', fileRel, i + 1, m.index + 1, origLines[i] || '', 'pure-node'));
-      }
+    const re = lang === 'py' ? /\bshell\s*=\s*True\b|\bos\.system\s*\(/g : /\bshell\s*:\s*true\b/g;
+    let m;
+    while ((m = re.exec(codeOnly)) !== null) {
+      const { line, col } = indexToLineCol(m.index);
+      findings.push(makeFinding('safe-shell-spawn', fileRel, line, col, origLines[line - 1] || '', 'pure-node'));
     }
   }
 
-  // 3. Safe: disabled TLS verification (js, ts, py, go, rs)
+  // 3. Safe: disabled TLS verification (js, ts, py, go, rs) — supports multi-line config formatting
   if (ruleEnabled('safe-tls-disabled')) {
-    for (let i = 0; i < codeLines.length; i += 1) {
-      const lineCode = codeLines[i];
-      const orig = origLines[i] || '';
-      let m = null;
-      if (lang === 'js' || lang === 'ts') {
-        m = /\brejectUnauthorized\s*:\s*false\b/.exec(lineCode);
-        if (!m && /\bNODE_TLS_REJECT_UNAUTHORIZED\s*=/.test(lineCode)) {
-          m = /\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0['"]?/.exec(orig);
-        }
-      } else if (lang === 'py') {
-        m = /\bverify\s*=\s*False\b|\bssl\._create_unverified_context\b/.exec(lineCode);
-      } else if (lang === 'go') {
-        m = /\bInsecureSkipVerify\s*:\s*true\b/.exec(lineCode);
-      } else if (lang === 'rs') {
-        m = /\bdanger_accept_invalid_certs\s*\(\s*true\s*\)/.exec(lineCode);
+    let re = null;
+    if (lang === 'js' || lang === 'ts') {
+      re = /\brejectUnauthorized\s*:\s*false\b/g;
+    } else if (lang === 'py') {
+      re = /\bverify\s*=\s*False\b|\bssl\._create_unverified_context\b/g;
+    } else if (lang === 'go') {
+      re = /\bInsecureSkipVerify\s*:\s*true\b/g;
+    } else if (lang === 'rs') {
+      re = /\bdanger_accept_invalid_certs\s*\(\s*true\s*\)/g;
+    }
+    if (re) {
+      let m;
+      while ((m = re.exec(codeOnly)) !== null) {
+        const { line, col } = indexToLineCol(m.index);
+        findings.push(makeFinding('safe-tls-disabled', fileRel, line, col, origLines[line - 1] || '', 'pure-node'));
       }
-      if (m) {
-        findings.push(makeFinding('safe-tls-disabled', fileRel, i + 1, m.index + 1, orig, 'pure-node'));
+    }
+    if (lang === 'js' || lang === 'ts') {
+      for (let i = 0; i < codeLines.length; i += 1) {
+        if (/\bNODE_TLS_REJECT_UNAUTHORIZED\s*=/.test(codeLines[i])) {
+          const orig = origLines[i] || '';
+          const m = /\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0['"]?/.exec(orig);
+          if (m) {
+            findings.push(makeFinding('safe-tls-disabled', fileRel, i + 1, m.index + 1, orig, 'pure-node'));
+          }
+        }
       }
     }
   }
@@ -1612,8 +1695,8 @@ function scanSourcePureNode(source, fileRel, lang, options = {}) {
       const origLine = origLines[lit.startLine - 1] || '';
 
       if (checkSqlInterp) {
-        const beforeCtx = codeOnly.slice(Math.max(0, lit.startIdx - 40), lit.startIdx);
-        const afterCtx = codeOnly.slice(lit.endIdx, Math.min(codeOnly.length, lit.endIdx + 32));
+        const beforeCtx = codeOnly.slice(Math.max(0, lit.startIdx - 128), lit.startIdx);
+        const afterCtx = codeOnly.slice(lit.endIdx, Math.min(codeOnly.length, lit.endIdx + 128));
         let interpolated = false;
         let reason = 'Raw SQL string interpolation or concatenation';
 
@@ -2268,6 +2351,13 @@ function runGateScan(options = {}, deps = {}) {
           st.failed += 1;
           break;
         }
+        if (qRes.status === 'timeout') {
+          // Short-circuit immediately on subprocess timeout so we don't multiply latency across every remaining pattern.
+          astGrepAvailable = false;
+          backends.astGrep = 'fallback-timeout';
+          st.failed += 1;
+          break;
+        }
         if (qRes.status === 'ok') {
           astGrepAvailable = true;
           st.ok += 1;
@@ -2442,6 +2532,10 @@ function runVariantSearch(options = {}, deps = {}) {
       );
       if (qRes.status === 'tool-missing') {
         backends.astGrep = 'missing-fallback-pure-node';
+        break;
+      }
+      if (qRes.status === 'timeout') {
+        backends.astGrep = 'fallback-timeout';
         break;
       }
       if (qRes.status === 'ok') {

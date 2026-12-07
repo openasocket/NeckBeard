@@ -8,6 +8,11 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const {
+  dirInodeKey,
+  readRegularFileBounded,
+  trimTrailingChars,
+} = require('../lib/fs-safe');
+const {
   MAX_FILES,
   isUncapped,
   resolveFileCap,
@@ -26,6 +31,7 @@ const PRISM_HIGH_THRESHOLD = 0.6;
 const MAX_PRISM_READ_BYTES = 16 * 1024 * 1024;
 const MAX_REPORT_FILES = 2000;
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
+const MAX_TOTAL_REPORT_BYTES = 32 * 1024 * 1024;
 const BINARY_PEEK_BYTES = 512;
 const CHUNKS_PER_PLAYBOOK_DOC = 10;
 
@@ -130,7 +136,7 @@ function validateScopeSubpath(rootReal, rawScope) {
   if (raw.startsWith('/') || /^[A-Za-z]:/.test(raw) || raw.includes('\\')) {
     throw new Error('Invalid --scope path: must be a repo-relative POSIX path');
   }
-  const parts = raw.replace(/\/+$/, '').split('/');
+  const parts = trimTrailingChars(raw, '/').split('/');
   if (parts.some((p) => !p || p === '.' || p === '..')) {
     throw new Error('Invalid --scope path: path traversal segments are forbidden');
   }
@@ -224,7 +230,10 @@ function hasNullBytePrefix(fullPath, size) {
   if (size === 0) return false;
   let fd;
   try {
-    fd = fs.openSync(fullPath, 'r');
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(fullPath, flags);
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) return false;
     const len = Math.min(size, BINARY_PEEK_BYTES);
     const buf = Buffer.alloc(len);
     const n = fs.readSync(fd, buf, 0, len, 0);
@@ -286,6 +295,11 @@ function enumerateTrackedPaths(rootReal, scope, opts = {}) {
   const startDir = scope ? path.join(rootReal, scope) : rootReal;
   const walkLimit = Number.isFinite(cap) ? Math.max(cap * 4, 80000) : Infinity;
   let walkBounded = false;
+  const visitedDirs = new Set();
+  try {
+    const startKey = dirInodeKey(fs.lstatSync(startDir));
+    if (startKey) visitedDirs.add(startKey);
+  } catch { /* ignore */ }
 
   (function walk(dir, depth) {
     if (depth > 20 || out.length >= walkLimit) {
@@ -304,8 +318,17 @@ function enumerateTrackedPaths(rootReal, scope, opts = {}) {
         out.push(rel); // let validateRepoRelPath classify/reject symlinks explicitly
         continue;
       }
-      if (e.isDirectory()) walk(full, depth + 1);
-      else out.push(rel);
+      if (e.isDirectory()) {
+        let st;
+        try { st = fs.lstatSync(full); } catch { continue; }
+        if (st.isSymbolicLink() || !st.isDirectory()) continue;
+        const key = dirInodeKey(st);
+        if (key && visitedDirs.has(key)) continue;
+        if (key) visitedDirs.add(key);
+        walk(full, depth + 1);
+      } else {
+        out.push(rel);
+      }
     }
   })(startDir, 0);
 
@@ -353,10 +376,13 @@ function collectRiskSignals(rootReal, env = process.env) {
     if (lst.isFile() && !lst.isSymbolicLink()) {
       const realAnn = fs.realpathSync(annFile);
       if (realAnn.startsWith(rootReal + path.sep)) {
-        const fd = fs.openSync(realAnn, 'r');
+        const annFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+        const fd = fs.openSync(realAnn, annFlags);
         try {
-          const size = Math.min(lst.size, MAX_PRISM_READ_BYTES);
-          const offset = Math.max(0, lst.size - size);
+          const fst = fs.fstatSync(fd);
+          if (!fst.isFile()) throw new Error('non-regular annotations file');
+          const size = Math.min(fst.size, MAX_PRISM_READ_BYTES);
+          const offset = Math.max(0, fst.size - size);
           const buf = Buffer.alloc(size);
           const read = fs.readSync(fd, buf, 0, size, offset);
           const lines = buf.toString('utf8', 0, read).split('\n');
@@ -770,10 +796,10 @@ function buildAuditPlan(root = process.cwd(), opts = {}) {
 function normalizeCandidatePath(raw) {
   let s = String(raw || '').trim();
   if (!s) return '';
-  s = s.replace(/^[`"'([<]+/, '').replace(/[`"')\]>,;]+$/, '');
+  s = trimTrailingChars(s.replace(/^[`"'([<]+/, ''), '`"\')]>,;');
   s = s.replace(/^\.\//, '');
   s = s.replace(/:(\d+)(?:[:-](\d+))?$/, '');
-  s = s.replace(/[.,;]+$/, '');
+  s = trimTrailingChars(s, '.,;');
   return s;
 }
 
@@ -797,7 +823,7 @@ function extractCoveredPathsFromText(text, expectedSet, coveredSet) {
     if (bullet) {
       const rest = bullet[1].trim();
       tryCand(rest);
-      const beforeColon = rest.split(/\s+[-—:]\s+/)[0];
+      const beforeColon = rest.split(/(?<=\S)[ \t]+[-—:][ \t]+/)[0];
       if (beforeColon && beforeColon !== rest) tryCand(beforeColon);
     }
     if (line.includes('|')) {
@@ -824,6 +850,12 @@ function checkCoverage(plan, reportsDir) {
   const reportFiles = [];
   const rejectedReportSymlinks = [];
 
+  const visitedReportDirs = new Set();
+  try {
+    const rKey = dirInodeKey(fs.lstatSync(reportsReal));
+    if (rKey) visitedReportDirs.add(rKey);
+  } catch { /* ignore */ }
+
   (function walkReports(dir, depth) {
     if (depth > 4 || reportFiles.length >= MAX_REPORT_FILES) return;
     let entries = [];
@@ -840,6 +872,9 @@ function checkCoverage(plan, reportsDir) {
         continue;
       }
       if (lst.isDirectory()) {
+        const key = dirInodeKey(lst);
+        if (key && visitedReportDirs.has(key)) continue;
+        if (key) visitedReportDirs.add(key);
         walkReports(full, depth + 1);
         continue;
       }
@@ -858,9 +893,12 @@ function checkCoverage(plan, reportsDir) {
   }
 
   let scannedReports = 0;
+  let totalReportBytes = 0;
   for (const rf of reportFiles) {
+    if (totalReportBytes >= MAX_TOTAL_REPORT_BYTES) break;
     let raw;
-    try { raw = fs.readFileSync(rf, 'utf8'); } catch { continue; }
+    try { raw = readRegularFileBounded(rf, MAX_REPORT_BYTES, 'audit report', reportsReal); } catch { continue; }
+    totalReportBytes += Buffer.byteLength(raw, 'utf8');
     // Skip unexecuted Maestro audit playbook documents so task checklists cannot spoof coverage
     if (/^- \[ \] Audit CHUNK-\d+/m.test(raw)) continue;
     scannedReports += 1;

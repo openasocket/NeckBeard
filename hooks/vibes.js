@@ -18,14 +18,18 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readRegularFileBounded } = require('../lib/fs-safe');
 
 const MAX_READ_BYTES = 16 * 1024 * 1024;
+const MAX_DIR_ENTRIES = 10000;
+const MAX_INCIDENT_ENTRIES = 1000;
 const GENERIC_HEADING_RE = /^(?:#{1,6}\s*(?:Context|Instructions|Overview|Task|Tasks|Prior Conversation|Context Summarization|Context Transfer|Background|System|CRITICAL|Structured Output|YAML Front Matter|Folder Organization).*|---|\*\*\*)$/i;
 
 function hasVibes(root = process.cwd()) {
   const dir = path.join(root, '.ai-audit');
   try {
-    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return false;
+    const st = fs.lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
     return (
       fs.existsSync(path.join(dir, 'manifest.json')) ||
       fs.existsSync(path.join(dir, 'annotations.jsonl')) ||
@@ -44,22 +48,25 @@ function hasVibes(root = process.cwd()) {
 
 function readJsonSafe(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return JSON.parse(readRegularFileBounded(file, MAX_READ_BYTES, 'vibes json'));
   } catch {
     return null;
   }
 }
 
 function readJsonlSafe(file) {
+  let fd;
   try {
-    const st = fs.statSync(file);
-    if (!st.isFile()) return [];
-    const fd = fs.openSync(file, 'r');
-    const size = Math.min(st.size, MAX_READ_BYTES);
+    const lst = fs.lstatSync(file);
+    if (lst.isSymbolicLink() || !lst.isFile()) return [];
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(file, flags);
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) return [];
+    const size = Math.min(fst.size, MAX_READ_BYTES);
     const buf = Buffer.alloc(size);
-    const offset = Math.max(0, st.size - size);
+    const offset = Math.max(0, fst.size - size);
     const read = fs.readSync(fd, buf, 0, size, offset);
-    fs.closeSync(fd);
     const lines = buf.toString('utf8', 0, read).split('\n');
     if (offset > 0) lines.shift();
     const out = [];
@@ -71,19 +78,29 @@ function readJsonlSafe(file) {
     return out;
   } catch {
     return [];
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
   }
 }
 
 function countDirEntriesSafe(dirPath) {
   try {
-    if (!fs.existsSync(dirPath)) return 0;
+    const dirSt = fs.lstatSync(dirPath);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) return 0;
     let total = 0;
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
     for (const e of entries) {
+      if (total >= MAX_DIR_ENTRIES) break;
       if (e.name.startsWith('.')) continue;
+      if (e.isSymbolicLink && e.isSymbolicLink()) continue;
       if (e.isDirectory()) {
         try {
-          total += fs.readdirSync(path.join(dirPath, e.name)).filter((x) => !x.startsWith('.')).length;
+          const subPath = path.join(dirPath, e.name);
+          const subSt = fs.lstatSync(subPath);
+          if (subSt.isSymbolicLink() || !subSt.isDirectory()) continue;
+          total += fs.readdirSync(subPath).filter((x) => !x.startsWith('.')).length;
         } catch {
           total += 1;
         }
@@ -91,7 +108,7 @@ function countDirEntriesSafe(dirPath) {
         total += 1;
       }
     }
-    return total;
+    return Math.min(total, MAX_DIR_ENTRIES);
   } catch {
     return 0;
   }
@@ -500,8 +517,14 @@ function readVibesTelemetry(root = process.cwd()) {
   const incidentsRoot = path.join(dir, 'incidents');
   if (fs.existsSync(incidentsRoot)) {
     try {
+      const incSt = fs.lstatSync(incidentsRoot);
+      if (incSt.isSymbolicLink() || !incSt.isDirectory()) throw new Error('symlink incidents root');
+      let incSeen = 0;
       for (const entry of fs.readdirSync(incidentsRoot, { withFileTypes: true })) {
+        if (incSeen >= MAX_INCIDENT_ENTRIES) break;
         if (entry.name.startsWith('.')) continue;
+        if (entry.isSymbolicLink && entry.isSymbolicLink()) continue;
+        incSeen += 1;
         const entryPath = path.join(incidentsRoot, entry.name);
         let incData = null;
         if (entry.isDirectory()) {

@@ -223,7 +223,9 @@ function isDoc(rel) {
 }
 
 function severityOfLine(line) {
-  const m = /^(?:#{1,6}\s+|\*\*|\-\s+)?(Must fix|Should fix|Nice to have)\**\s*:?\s*$/i.exec(line.trim());
+  let trimmed = String(line || '').trim();
+  if (trimmed.endsWith(':')) trimmed = trimmed.slice(0, -1).trimEnd();
+  const m = /^(?:#{1,6}[ \t]+|\*\*|-[ \t]+)?(Must fix|Should fix|Nice to have)\**$/i.exec(trimmed);
   if (!m) return '';
   const s = m[1].toLowerCase();
   if (s.startsWith('must')) return 'must';
@@ -235,7 +237,8 @@ function findingOfLine(line) {
   const m = /^ {0,3}(?:#{1,6}\s+)?(\d{1,4})[.)]\s+(\S.*)$/.exec(line);
   if (!m) return null;
   let title = m[2].replace(/\*\*/g, '').trim();
-  title = title.replace(/\s+[—–-]\s+`.+$/, '').trim();
+  const sepMatch = /(?<=\S)[ \t]+[—–-][ \t]+`/.exec(title);
+  if (sepMatch) title = title.slice(0, sepMatch.index).trim();
   return { id: m[1], title: title.slice(0, 200) };
 }
 
@@ -253,8 +256,13 @@ function extractLocations(text) {
   };
   for (const m of String(text || '').matchAll(/`([^`\r\n]{1,300}):(\d{1,7})`/g)) add(m[1], m[2]);
   const bare = String(text || '').replace(/`[^`\r\n]*`/g, ' ');
-  const locRe = /(?:^|[\s"'([\]])((?:[A-Za-z0-9_@.+()-]+\/)*[A-Za-z0-9_@.+()-]+\.[A-Za-z0-9]{1,8}):(\d{1,7})(?![\w])/g;
-  for (const m of bare.matchAll(locRe)) add(m[1], m[2]);
+  // Linear O(N) scan: match contiguous path tokens followed by :line, then validate extension/segments in JS.
+  const locRe = /(?<![A-Za-z0-9_@.+\/-])([A-Za-z0-9_@.+\/-][A-Za-z0-9_@.+()\/-]{0,299}):(\d{1,7})(?!\w)/g;
+  const validPathRe = /^(?:[A-Za-z0-9_@.+()-]+\/)*[A-Za-z0-9_@.+()-]+\.[A-Za-z0-9]{1,8}$/;
+  for (const m of bare.matchAll(locRe)) {
+    const candidate = m[1];
+    if (validPathRe.test(candidate)) add(candidate, m[2]);
+  }
   return found;
 }
 

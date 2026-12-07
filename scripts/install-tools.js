@@ -846,13 +846,24 @@ function formatJsonReport(report, options = {}) {
   out = `${JSON.stringify(slim)}\n`;
   if (byteLen(out) <= maxBytes) return out;
 
-  // Step 3: Defensive hard-cap trim preserving summary.
+  // Step 3: Defensive hard-cap trim preserving summary via O(N log N) binary search.
   slim.truncated = true;
-  while (slim.results.length > 0 && byteLen(`${JSON.stringify(slim)}\n`) > maxBytes) {
-    slim.results.pop();
+  const fullResults = slim.results;
+  let lo = 0;
+  let hi = fullResults.length;
+  let bestOut = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    slim.results = fullResults.slice(0, mid);
+    const candidate = `${JSON.stringify(slim)}\n`;
+    if (byteLen(candidate) <= maxBytes) {
+      bestOut = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
-  out = `${JSON.stringify(slim)}\n`;
-  if (byteLen(out) <= maxBytes) return out;
+  if (bestOut !== null) return bestOut;
 
   return `${JSON.stringify({
     platform: report.platform,

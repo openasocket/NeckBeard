@@ -119,7 +119,7 @@ const TOOLING_SCHEME_OR_DRIVE_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
 // Fail-closed descriptor text guard (rejects secrets, URLs, internal hosts, IPs, emails, local paths).
 const UNSAFE_DESCRIPTOR_RE =
-  /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b[\w-]+\.(?:internal|corp|local|lan|intranet|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|tmp|Volumes|etc|root)\/\S+|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-)[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/i;
+  /(?:https?:\/\/\S+|\b(?:\d{1,3}\.){3}\d{1,3}\b|(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{1,128}\b|(?<![\w-])[\w-]{1,63}\.(?:internal|corp|local|lan|intranet|amazonaws\.com|rds\.amazonaws\.com|svc\.cluster\.local)\b|(?<![A-Za-z0-9_.-])(?:\/(?:Users|home|private|var\/folders|tmp|Volumes|etc|root)\/\S+|~\/[^\s"'<>]+)|(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>]+|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:AKIA|ASIA)(?![A-Z0-9]*EXAMPLE)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:ant-|proj-|live-)[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk|pk)_live_[0-9A-Za-z]{20,})\b)/i;
 
 function getHomeDir(env = process.env) {
   return (env && (env.HOME || env.USERPROFILE)) || os.homedir();
@@ -157,20 +157,38 @@ function safeReadDirLower(dirPath) {
   }
 }
 
-function collectDescriptorStrings(value, out = [], depth = 0) {
-  if (depth > 8 || value === null || value === undefined) return out;
+const MAX_DESCRIPTOR_NODES = 10000;
+
+function collectDescriptorStrings(value, out = [], depth = 0, state = null) {
+  const st = state || { depthExceeded: false, nodesExceeded: false, nodes: 0, seen: new WeakSet() };
+  if (depth > 8) {
+    st.depthExceeded = true;
+    return out;
+  }
+  if (value === null || value === undefined) return out;
+  st.nodes += 1;
+  if (st.nodes > MAX_DESCRIPTOR_NODES) {
+    st.nodesExceeded = true;
+    return out;
+  }
   if (typeof value === 'string') {
     out.push(value);
     return out;
   }
-  if (Array.isArray(value)) {
-    for (const item of value) collectDescriptorStrings(item, out, depth + 1);
-    return out;
-  }
   if (typeof value === 'object') {
+    if (st.seen.has(value)) return out;
+    st.seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (st.nodesExceeded) break;
+        collectDescriptorStrings(item, out, depth + 1, st);
+      }
+      return out;
+    }
     for (const [k, v] of Object.entries(value)) {
+      if (st.nodesExceeded) break;
       out.push(k);
-      collectDescriptorStrings(v, out, depth + 1);
+      collectDescriptorStrings(v, out, depth + 1, st);
     }
   }
   return out;
@@ -179,9 +197,11 @@ function collectDescriptorStrings(value, out = [], depth = 0) {
 function hasUnsafeDescriptorText(rawText, parsedObj) {
   if (rawText && UNSAFE_DESCRIPTOR_RE.test(String(rawText))) return true;
   if (parsedObj) {
-    for (const s of collectDescriptorStrings(parsedObj)) {
+    const state = { depthExceeded: false, nodesExceeded: false, nodes: 0, seen: new WeakSet() };
+    for (const s of collectDescriptorStrings(parsedObj, [], 0, state)) {
       if (UNSAFE_DESCRIPTOR_RE.test(s)) return true;
     }
+    if (state.depthExceeded || state.nodesExceeded) return true;
   }
   return false;
 }
@@ -318,7 +338,11 @@ function validatePersonaDescriptor(rawOrObj, opts = {}) {
       return { valid: false, reason: 'invalid JSON' };
     }
   } else if (rawOrObj && typeof rawOrObj === 'object' && !Array.isArray(rawOrObj)) {
-    rawText = JSON.stringify(rawOrObj);
+    try {
+      rawText = JSON.stringify(rawOrObj);
+    } catch {
+      return { valid: false, reason: 'descriptor is not JSON-serializable (cyclic object)' };
+    }
     if (Buffer.byteLength(rawText, 'utf8') > MAX_DESCRIPTOR_BYTES) {
       return { valid: false, reason: `descriptor exceeds ${MAX_DESCRIPTOR_BYTES} bytes` };
     }
@@ -866,7 +890,7 @@ function matchesPersonaIntent(personaId, prompt) {
   if (!id || !text) return false;
   const re = PERSONA_INTENT_PATTERNS[id];
   if (re && re.test(text)) return true;
-  return new RegExp(`\\b${id.replace(/[.*+?^$()|[\]\\]/g, "\\$&")}\\b`, "i").test(text);
+  return new RegExp(`\\b${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(text);
 }
 
 function safeSessionKey(sessionId) {

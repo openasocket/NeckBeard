@@ -206,6 +206,22 @@ function writeFileAtomicSameDir(_dirPath, targetPath, content, mode = 0o644) {
   return writeAtomicNoFollow(targetPath, content, path.basename(targetPath) || 'file', mode);
 }
 
+function trimTrailingBlankLines(str) {
+  let end = str.length;
+  while (end > 0) {
+    let i = end;
+    while (i > 0 && (str[i - 1] === ' ' || str[i - 1] === '\t')) i -= 1;
+    if (i > 0 && str[i - 1] === '\n') {
+      i -= 1;
+      if (i > 0 && str[i - 1] === '\r') i -= 1;
+      end = i;
+    } else {
+      break;
+    }
+  }
+  return str.slice(0, end);
+}
+
 function upsertFencedBlock(existing, block) {
   const startIdx = existing.indexOf(RULE_START);
   const endIdx = startIdx !== -1 ? existing.indexOf(RULE_END, startIdx + RULE_START.length) : -1;
@@ -215,7 +231,7 @@ function upsertFencedBlock(existing, block) {
   if (!existing) {
     return block + '\n';
   }
-  const trimmedEnd = existing.replace(/\s+$/, '');
+  const trimmedEnd = existing.trimEnd();
   return (trimmedEnd ? trimmedEnd + '\n\n' : '') + block + '\n';
 }
 
@@ -225,7 +241,7 @@ function removeFencedBlock(existing) {
   if (startIdx === -1 || endIdx === -1) {
     return existing;
   }
-  const beforeClean = existing.slice(0, startIdx).replace(/(?:\r?\n[ \t]*)+$/, '');
+  const beforeClean = trimTrailingBlankLines(existing.slice(0, startIdx));
   const afterClean = existing.slice(endIdx + RULE_END.length).replace(/^(?:[ \t]*\r?\n)+/, '');
   if (!beforeClean && !afterClean) return '';
   if (!beforeClean) return afterClean;

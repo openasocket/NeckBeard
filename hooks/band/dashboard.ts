@@ -1081,14 +1081,37 @@ export function renderDashboardHtml(
         ? '★ Interactive Reference VIBES (.ai-audit/) Forensics Active'
         : (v.vibesRepoCount ? ('● VIBES Active Across ' + v.vibesRepoCount + ' Workspaces') : ('● VIBES Active in ' + wsKey));
       demoBtn.textContent = v.isDemo ? 'Exit Reference Preview' : 'Preview Reference Dataset';
-      explainer.innerHTML = '<strong>5-Pillar VIBES Deep Forensics Active:</strong> Showing line-range file attribution (<code>VIBES v1.1</code>), Ed25519 DSSE &amp; high-assurance attestation coverage (<code>VERIFY v1.0</code>), PRISM risk distribution &amp; trajectory (<code>PRISM v1.0</code>), content-addressed reasoning &amp; decisions (<code>EVOLVE v1.0</code>), and TRACE incident response (<code>TRACE v1.0</code>).';
+      explainer.textContent = '';
+      var expStrong = document.createElement('strong');
+      expStrong.textContent = '5-Pillar VIBES Deep Forensics Active:';
+      explainer.appendChild(expStrong);
+      explainer.appendChild(document.createTextNode(' Showing line-range file attribution ('));
+      [['VIBES v1.1', '), Ed25519 DSSE & high-assurance attestation coverage ('], ['VERIFY v1.0', '), PRISM risk distribution & trajectory ('], ['PRISM v1.0', '), content-addressed reasoning & decisions ('], ['EVOLVE v1.0', '), and TRACE incident response ('], ['TRACE v1.0', ').']].forEach(function(pair) {
+        var cEl = document.createElement('code');
+        cEl.textContent = pair[0];
+        explainer.appendChild(cEl);
+        explainer.appendChild(document.createTextNode(pair[1]));
+      });
       if (activeBody) activeBody.style.display = 'block';
       if (adoptBanner) adoptBanner.style.display = 'none';
     } else {
       chip.className = 'badge-chip warn';
       chip.textContent = '○ .ai-audit/ Not Initialized in ' + (wsKey || 'Workspace');
       demoBtn.textContent = 'Preview Reference VIBES Forensics';
-      explainer.innerHTML = '<strong>Standard Telemetry Active for ' + (wsKey || 'Workspace') + ':</strong> Economics, cache ROI, trust boundaries, and session logs are active above and below. Initialize <strong><a href="https://www.itsavibe.ai" target="_blank" rel="noopener">VIBES (.ai-audit/)</a></strong> to add cryptographic file attribution and PRISM risk scoring.';
+      explainer.textContent = '';
+      var stdStrong = document.createElement('strong');
+      stdStrong.textContent = 'Standard Telemetry Active for ' + (wsKey || 'Workspace') + ':';
+      explainer.appendChild(stdStrong);
+      explainer.appendChild(document.createTextNode(' Economics, cache ROI, trust boundaries, and session logs are active above and below. Initialize '));
+      var linkStrong = document.createElement('strong');
+      var vibesA = document.createElement('a');
+      vibesA.href = 'https://www.itsavibe.ai';
+      vibesA.target = '_blank';
+      vibesA.rel = 'noopener';
+      vibesA.textContent = 'VIBES (.ai-audit/)';
+      linkStrong.appendChild(vibesA);
+      explainer.appendChild(linkStrong);
+      explainer.appendChild(document.createTextNode(' to add cryptographic file attribution and PRISM risk scoring.'));
       if (activeBody) activeBody.style.display = 'none';
       if (adoptBanner) adoptBanner.style.display = 'flex';
       return;
@@ -1403,7 +1426,19 @@ export function renderDashboardHtml(
         });
 
         var shareTd = document.createElement('td');
-        shareTd.innerHTML = '<span class="share-bar-wrap"><span class="share-bar-bg"><span class="share-bar-fill" style="width:' + Math.min(100, Math.max(3, sharePct)).toFixed(0) + '%"></span></span><span>' + sharePct.toFixed(1) + '%</span></span>';
+        var shareWrap = document.createElement('span');
+        shareWrap.className = 'share-bar-wrap';
+        var shareBg = document.createElement('span');
+        shareBg.className = 'share-bar-bg';
+        var shareFill = document.createElement('span');
+        shareFill.className = 'share-bar-fill';
+        shareFill.style.width = Math.min(100, Math.max(3, sharePct)).toFixed(0) + '%';
+        shareBg.appendChild(shareFill);
+        var shareLabel = document.createElement('span');
+        shareLabel.textContent = sharePct.toFixed(1) + '%';
+        shareWrap.appendChild(shareBg);
+        shareWrap.appendChild(shareLabel);
+        shareTd.appendChild(shareWrap);
         tr.appendChild(shareTd);
 
         var vTd = document.createElement('td');

@@ -71,7 +71,12 @@ const MODEL_RATES_PER_M = {
 };
 
 function normalizeModelKey(rawModel) {
-  return String(rawModel || '').replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
+  let s = String(rawModel || '');
+  if (s.endsWith(']')) {
+    const openIdx = s.lastIndexOf('[');
+    if (openIdx >= 0) s = s.slice(0, openIdx);
+  }
+  return s.replace(/-\d{8}$/, '');
 }
 
 function computeMessageCostUsd(rawModel, usage) {
@@ -636,14 +641,21 @@ tr.brow{background:rgba(6,182,212,.09);font-weight:700}
       chip.className=v.isDemo?'chip warn':'chip cyan';
       chip.textContent=v.isDemo?'★ Interactive Reference VIBES (.ai-audit/) Forensics Active':(v.vibesRepoCount?('● VIBES Active Across '+v.vibesRepoCount+' Workspaces'):('● VIBES Active in '+wsKey));
       dbtn.textContent=v.isDemo?'Exit Reference Preview':'Preview Reference Dataset';
-      exp.innerHTML='<strong>5-Pillar VIBES Deep Forensics Active:</strong> Showing line-range file attribution (<code>VIBES v1.1</code>), Ed25519 DSSE &amp; high-assurance attestation coverage (<code>VERIFY v1.0</code>), PRISM risk distribution &amp; trajectory (<code>PRISM v1.0</code>), content-addressed reasoning &amp; decisions (<code>EVOLVE v1.0</code>), and TRACE incident response (<code>TRACE v1.0</code>).';
+      exp.textContent='';
+      var es1=document.createElement('strong');es1.textContent='5-Pillar VIBES Deep Forensics Active:';exp.appendChild(es1);
+      exp.appendChild(document.createTextNode(' Showing line-range file attribution ('));
+      [['VIBES v1.1','), Ed25519 DSSE & high-assurance attestation coverage ('],['VERIFY v1.0','), PRISM risk distribution & trajectory ('],['PRISM v1.0','), content-addressed reasoning & decisions ('],['EVOLVE v1.0','), and TRACE incident response ('],['TRACE v1.0',').']].forEach(function(p){var c=document.createElement('code');c.textContent=p[0];exp.appendChild(c);exp.appendChild(document.createTextNode(p[1]));});
       if(abody)abody.style.display='block';
       if(abar)abar.style.display='none';
     }else{
       chip.className='chip warn';
       chip.textContent='○ .ai-audit/ Not Initialized in '+(wsKey||'Workspace');
       dbtn.textContent='Preview Reference VIBES Forensics';
-      exp.innerHTML='<strong>Standard Telemetry Active for '+(wsKey||'Workspace')+':</strong> Economics, cache ROI, trust boundaries, and session logs are active above and below. Initialize <strong><a href="https://www.itsavibe.ai" target="_blank" rel="noopener">VIBES (.ai-audit/)</a></strong> to add cryptographic file attribution and PRISM risk scoring.';
+      exp.textContent='';
+      var es2=document.createElement('strong');es2.textContent='Standard Telemetry Active for '+(wsKey||'Workspace')+':';exp.appendChild(es2);
+      exp.appendChild(document.createTextNode(' Economics, cache ROI, trust boundaries, and session logs are active above and below. Initialize '));
+      var ls=document.createElement('strong'),va=document.createElement('a');va.href='https://www.itsavibe.ai';va.target='_blank';va.rel='noopener';va.textContent='VIBES (.ai-audit/)';ls.appendChild(va);exp.appendChild(ls);
+      exp.appendChild(document.createTextNode(' to add cryptographic file attribution and PRISM risk scoring.'));
       if(abody)abody.style.display='none';
       if(abar)abar.style.display='flex';
       return;
@@ -838,7 +850,12 @@ tr.brow{background:rgba(6,182,212,.09);font-weight:700}
           var td=document.createElement('td');if(idx===0)td.className='tcol';td.textContent=v;tr.appendChild(td);
         });
         var sTd=document.createElement('td');
-        sTd.innerHTML='<span class="sb-w"><span class="sb-bg"><span class="sb-f" style="width:'+Math.min(100,Math.max(3,sh)).toFixed(0)+'%"></span></span><span>'+sh.toFixed(1)+'%</span></span>';
+        var sw=document.createElement('span');sw.className='sb-w';
+        var sbg=document.createElement('span');sbg.className='sb-bg';
+        var sf=document.createElement('span');sf.className='sb-f';sf.style.width=Math.min(100,Math.max(3,sh)).toFixed(0)+'%';
+        sbg.appendChild(sf);sw.appendChild(sbg);
+        var sl=document.createElement('span');sl.textContent=sh.toFixed(1)+'%';sw.appendChild(sl);
+        sTd.appendChild(sw);
         tr.appendChild(sTd);
         var vTd=document.createElement('td');vTd.textContent=st;tr.appendChild(vTd);
         tr.onclick=function(){selectWs(rp.name)};
@@ -1350,7 +1367,9 @@ function collectAndBuild(cwd = process.cwd(), env = process.env) {
       if (ignoredRoots.some((prefix) => parsed.workspaceCwd.startsWith(prefix)) || parsed.workspaceCwd === '/tmp') continue;
 
       scannedCount++;
-      const projName = path.basename(parsed.workspaceCwd.replace(/[\\/]+$/, '')) || 'project';
+      let cwdTrimmed = String(parsed.workspaceCwd || '');
+      while (cwdTrimmed.endsWith('/') || cwdTrimmed.endsWith('\\')) cwdTrimmed = cwdTrimmed.slice(0, -1);
+      const projName = path.basename(cwdTrimmed) || 'project';
       if (!discoveredWorkspacePaths.has(projName) && fs.existsSync(parsed.workspaceCwd)) {
         discoveredWorkspacePaths.set(projName, parsed.workspaceCwd);
       }

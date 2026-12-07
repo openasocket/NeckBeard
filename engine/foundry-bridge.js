@@ -29,6 +29,7 @@ const {
   filterWindowsPathext,
   isPlainObject,
   readRegularFileBounded,
+  trimTrailingChars,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const { findExecutableOnPath } = require('../hooks/tooling');
@@ -490,7 +491,7 @@ function normalizeHostForCheck(rawHostname) {
   const unbracketed = lowered.startsWith('[') && lowered.endsWith(']')
     ? lowered.slice(1, -1)
     : lowered;
-  return unbracketed.replace(/\.+$/, '');
+  return trimTrailingChars(unbracketed, '.');
 }
 
 function isLinkLocalOrMetadataHost(host) {

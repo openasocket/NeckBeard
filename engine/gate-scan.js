@@ -28,8 +28,10 @@ const {
   assertNonEmptyPath,
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
+  dirInodeKey,
   isPlainObject,
   readRegularFileBounded,
+  trimTrailingChars,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const {
@@ -47,6 +49,8 @@ const {
 const DEFAULT_MAX_FILES = MAX_FILES;
 const MAX_FILE_BYTES = 512 * 1024; // 512 KiB per source file
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MiB total scanned content
+const MAX_WALK_DEPTH = 32;
+const MINIFIED_OR_LOCK_FILE_RE = /\.(?:min|bundle|chunk)\.[a-z]+$|^(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum|uv\.lock)$/i;
 const MAX_FINDINGS = 5000;
 const MAX_VARIANT_PATTERN_LEN = 512;
 const MAX_SNIPPET_CHARS = 180;
@@ -410,7 +414,7 @@ function validateScopePath(repoRoot, rawScope) {
     throw new Error(`Invalid --scope path "${raw}": must be a repo-relative POSIX path`);
   }
 
-  const trimmedTrailing = raw.replace(/\/+$/, '');
+  const trimmedTrailing = trimTrailingChars(raw, '/');
   const parts = trimmedTrailing.split('/');
   if (parts.some((p) => !p || p === '.' || p === '..')) {
     throw new Error(`Invalid --scope path "${raw}": path traversal segments are forbidden`);
@@ -579,6 +583,8 @@ function handleWalkedSymlink(entryPath, relPosix, rootReal, stats) {
 function collectScanFiles(scopeInfo, options = {}) {
   const maxFiles = options.maxFiles || DEFAULT_MAX_FILES;
   const maxWalkedEntries = Math.max(maxFiles * 10, 100000);
+  const maxDepth = Number.isInteger(options.maxDepth) && options.maxDepth >= 0 ? options.maxDepth : MAX_WALK_DEPTH;
+  const deadline = Date.now() + (Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_TOOL_TIMEOUT_MS);
   const langFilter = options.lang || null;
   const { repoRoot, rootReal, rel: scopeRel, resolved: scopeResolved, isFile: scopeIsFile } = scopeInfo;
 
@@ -595,12 +601,18 @@ function collectScanFiles(scopeInfo, options = {}) {
     cappedByMaxFiles: false,
     cappedByMaxBytes: false,
     cappedByWalkEntries: false,
+    cappedByDeadline: false,
   };
 
   const considerFile = (fullPath, relPosix, st) => {
     if (files.length >= maxFiles) {
       stats.cappedByMaxFiles = true;
       return false;
+    }
+    const baseName = path.posix.basename(relPosix);
+    if (MINIFIED_OR_LOCK_FILE_RE.test(baseName)) {
+      stats.skippedVendored += 1;
+      return true;
     }
     if (st.size > MAX_FILE_BYTES) {
       stats.skippedOversized += 1;
@@ -639,9 +651,19 @@ function collectScanFiles(scopeInfo, options = {}) {
     return { files, stats };
   }
 
-  const queue = [{ dir: scopeResolved, rel: scopeRel }];
+  const visitedDirs = new Set();
+  try {
+    const rootKey = dirInodeKey(fs.lstatSync(scopeResolved));
+    if (rootKey) visitedDirs.add(rootKey);
+  } catch { /* ignore */ }
+
+  const queue = [{ dir: scopeResolved, rel: scopeRel, depth: 0 }];
   let qIdx = 0;
   while (qIdx < queue.length) {
+    if (Date.now() > deadline) {
+      stats.cappedByDeadline = true;
+      return { files, stats };
+    }
     const current = queue[qIdx];
     qIdx += 1;
     const names = fs.readdirSync(current.dir).sort(cmpAscii);
@@ -677,7 +699,14 @@ function collectScanFiles(scopeInfo, options = {}) {
           stats.skippedVendored += 1;
           continue;
         }
-        queue.push({ dir: entryPath, rel: entryRel });
+        if (current.depth + 1 > maxDepth) {
+          stats.skippedVendored += 1;
+          continue;
+        }
+        const key = dirInodeKey(st);
+        if (key && visitedDirs.has(key)) continue;
+        if (key) visitedDirs.add(key);
+        queue.push({ dir: entryPath, rel: entryRel, depth: current.depth + 1 });
         continue;
       }
 
@@ -1384,7 +1413,7 @@ function scanShellPureNode(source, fileRel, options = {}) {
     }
 
     if (!accStartLine) accStartLine = i + 1;
-    const trimmedRight = rawLine.replace(/[ \t]+$/, '');
+    const trimmedRight = trimTrailingChars(rawLine, ' \t');
     // Count trailing consecutive backslashes; an odd count indicates line continuation.
     let bsCount = 0;
     for (let b = trimmedRight.length - 1; b >= 0 && trimmedRight[b] === '\\'; b -= 1) {
@@ -1712,7 +1741,7 @@ function scanSourcePureNode(source, fileRel, lang, options = {}) {
         } else if (lang === 'go' && /\bfmt\.S?printf\s*\(\s*$/.test(beforeCtx) && /%[vsqdxf]/i.test(lit.text)) {
           interpolated = true;
           reason = 'Raw SQL constructed with fmt.Sprintf';
-        } else if (lang === 'rs' && /\bformat!\s*\(\s*$/.test(beforeCtx) && /\{[^}]*\}/.test(lit.text)) {
+        } else if (lang === 'rs' && /\bformat!\s*\(\s*$/.test(beforeCtx) && /\{[^{}]*\}/.test(lit.text)) {
           interpolated = true;
           reason = 'Raw SQL constructed with format! macro';
         } else if (/^\s*\+\s*[A-Za-z_$]/.test(afterCtx) || /[A-Za-z0-9_$]\s*\+\s*$/.test(beforeCtx)) {
@@ -2369,7 +2398,7 @@ function runGateScan(options = {}, deps = {}) {
             // Only keep matches on files that passed our symlink/vendored/scope filter
             if (!filesByRel.has(m.file)) continue;
             // Filter static empty `.innerHTML = ''` / `""` resets for safe-dom-html-sink
-            if (rule.id === 'safe-dom-html-sink' && /=\s*(?:''|""|``)\s*;?\s*$/.test(m.text || m.snippet)) {
+            if (rule.id === 'safe-dom-html-sink' && /=\s*(?:''|""|``)\s*;?$/.test(String(m.text || m.snippet || '').trimEnd())) {
               continue;
             }
             rawFindings.push(

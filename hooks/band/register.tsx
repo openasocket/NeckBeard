@@ -73,7 +73,11 @@ const readHud = async ($: EngineInterface): Promise<NeckbeardHudState> => ({
 })
 
 const mergeUnique = (a: string[], b: string[]) => [...new Set([...a, ...b])]
-const basenameOf = (p: string) => p.replace(/\/+$/, '').split('/').pop() ?? p
+const basenameOf = (p: string) => {
+  let end = p.length
+  while (end > 0 && p[end - 1] === '/') end -= 1
+  return (end === p.length ? p : p.slice(0, end)).split('/').pop() ?? p
+}
 
 async function resolveHomeDir($: EngineInterface): Promise<string> {
   return (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE')) ?? ''
@@ -232,9 +236,12 @@ async function buildCurrentWorkspaceMeta($: EngineInterface, state: NeckbeardHud
   } catch {
     try {
       const prevHtml = await $.fs.read(`${dir}/dashboard.html`)
-      const m = /<script type="application\/json" id="nb-telemetry-payload">([\s\S]*?)<\/script>/.exec(prevHtml)
-      if (m && m[1]) {
-        const parsed = JSON.parse(m[1]) as { workspacesMeta?: Record<string, Record<string, unknown>> }
+      const openMarker = '<script type="application/json" id="nb-telemetry-payload">'
+      const openIdx = prevHtml.indexOf(openMarker)
+      const closeIdx = openIdx >= 0 ? prevHtml.indexOf('</script>', openIdx + openMarker.length) : -1
+      if (openIdx >= 0 && closeIdx > openIdx) {
+        const rawPayload = prevHtml.slice(openIdx + openMarker.length, closeIdx)
+        const parsed = JSON.parse(rawPayload) as { workspacesMeta?: Record<string, Record<string, unknown>> }
         if (parsed.workspacesMeta) existingMetaMap = parsed.workspacesMeta
       }
     } catch {}

@@ -21,6 +21,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { crewConfigDir, atomicWriteFile, estimateTokens } = require('./lib');
 const { findSensitiveMatch, sanitizeLoad } = require('./surface');
+const { appendNoFollow, readRegularFileBounded } = require('../lib/fs-safe');
 
 const PERSONA_ID = 'neckbeard';
 const MEMORY_BUCKETS = Object.freeze(['preferences', 'insights', 'learned-skills', 'dead-ends']);
@@ -37,6 +38,7 @@ const TRUST_TIERS = Object.freeze(['verified-human', 'deterministic-oracle', 'ag
 
 const SAFE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const MAX_JSONL_LINE_BYTES = 4096;
+const MAX_MEMORY_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_DIGEST_TOKENS = 600;
 const MAX_DIGEST_TOKENS = 800;
 const DEFAULT_TOPK_TOKENS = 1800;
@@ -44,7 +46,7 @@ const MAX_TOPK_TOKENS = 2500;
 const STALE_HALF_LIFE_DAYS = 30;
 
 const UNTRUSTED_PAYLOAD_RE =
-  /<\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^>]*>|untrusted_data\s*=\s*["']true["']/i;
+  /<\s*(?:untrusted_external_human_data|untrusted_event_data|untrusted_cross_effort_data)\b[^<>]{0,256}>|untrusted_data\s*=\s*["']true["']/i;
 const REGULATED_MARKING_RE =
   /(?:^|[^A-Za-z0-9_])(?:CUI\/\/|(?:ITAR|HIPAA-PHI|PCI-PAN)(?![A-Za-z0-9_]))/i;
 
@@ -205,9 +207,7 @@ function effectiveConfidence(record, nowMs = Date.now()) {
 function readJsonlRecords(filePath) {
   try {
     if (!fs.existsSync(filePath)) return [];
-    const st = fs.lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) return [];
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const raw = readRegularFileBounded(filePath, MAX_MEMORY_FILE_BYTES, 'memory jsonl');
     const out = [];
     for (const line of raw.split('\n')) {
       const t = line.trim();
@@ -292,7 +292,7 @@ function readLearnedSkills(scopeInfo) {
       const slug = file.slice(0, -3);
       if (!SAFE_SLUG_RE.test(slug)) continue;
       const fp = assertContained(dir, path.join(dir, file), 'learned-skill');
-      const raw = fs.readFileSync(fp, 'utf8');
+      const raw = readRegularFileBounded(fp, MAX_MEMORY_FILE_BYTES, 'learned-skill', dir);
       const pinned = /^pinned:\s*true$/m.test(raw);
       const confMatch = /^confidence:\s*([0-9.]+)$/m.exec(raw);
       const tsMatch = /^lastConfirmedIso:\s*([^\n]+)$/m.exec(raw);
@@ -401,7 +401,7 @@ function recordGrpoSignal(signal, opts = {}, env = process.env) {
     throw new Error(`GRPO signal exceeds < ${MAX_JSONL_LINE_BYTES} byte limit`);
   }
   fs.mkdirSync(path.dirname(scopeInfo.grpoPath), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(scopeInfo.grpoPath, line, { encoding: 'utf8', mode: 0o600 });
+  appendNoFollow(scopeInfo.grpoPath, line, 'grpo-signals.jsonl', 0o600);
   return row;
 }
 
@@ -425,7 +425,7 @@ function inspectMemory(bucketFilter = '', opts = {}, env = process.env) {
   let teamTruthKeys = 0;
   try {
     if (fs.existsSync(teamTruthPath)) {
-      const obj = JSON.parse(fs.readFileSync(teamTruthPath, 'utf8'));
+      const obj = JSON.parse(readRegularFileBounded(teamTruthPath, MAX_MEMORY_FILE_BYTES, 'canon-truth.json'));
       if (obj && typeof obj === 'object') teamTruthKeys = Object.keys(obj).length;
     }
   } catch { /* ignore */ }
@@ -453,7 +453,7 @@ function setPinned(rawBucket, id, pinned, opts = {}, env = process.env) {
     const slug = validateSlug(String(id || '').trim().toLowerCase(), 'skill slug');
     const fp = assertContained(bucketPath(scopeInfo, 'learned-skills'), path.join(bucketPath(scopeInfo, 'learned-skills'), `${slug}.md`), 'learned-skill');
     if (!fs.existsSync(fp)) return false;
-    const raw = fs.readFileSync(fp, 'utf8');
+    const raw = readRegularFileBounded(fp, MAX_MEMORY_FILE_BYTES, 'learned-skill', bucketPath(scopeInfo, 'learned-skills'));
     const updated = /^pinned:\s*(?:true|false)$/m.test(raw)
       ? raw.replace(/^pinned:\s*(?:true|false)$/m, `pinned: ${Boolean(pinned)}`)
       : raw.replace(/^---\n/, `---\npinned: ${Boolean(pinned)}\n`);
@@ -493,7 +493,7 @@ function editMemory(rawBucket, id, newText, opts = {}, env = process.env) {
     const slug = validateSlug(String(id || '').trim().toLowerCase(), 'skill slug');
     const fp = assertContained(bucketPath(scopeInfo, 'learned-skills'), path.join(bucketPath(scopeInfo, 'learned-skills'), `${slug}.md`), 'learned-skill');
     if (!fs.existsSync(fp)) return false;
-    const raw = fs.readFileSync(fp, 'utf8');
+    const raw = readRegularFileBounded(fp, MAX_MEMORY_FILE_BYTES, 'learned-skill', bucketPath(scopeInfo, 'learned-skills'));
     const front = raw.match(/^---[\s\S]*?---\s*/);
     const updatedFront = front
       ? front[0].replace(/^lastConfirmedIso:[^\n]*$/m, `lastConfirmedIso: ${new Date().toISOString()}`)

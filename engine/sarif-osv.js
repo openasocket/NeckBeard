@@ -1032,7 +1032,7 @@ function buildBridgePackageUsageIndex(repoRoot, bridgeIndex) {
         addRef('crates.io', crateName, bridgeFile);
       }
     } else if (ext === '.py') {
-      const pyRe = /^\s*(?:import\s+([a-zA-Z_][a-zA-Z0-9_]*)|from\s+([a-zA-Z_][a-zA-Z0-9_]*)\b)/gm;
+      const pyRe = /^[ \t]*(?:import[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)|from[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)\b)/gm;
       let m;
       while ((m = pyRe.exec(text)) !== null) {
         const mod = m[1] || m[2];
@@ -1517,10 +1517,16 @@ function parsePackageLock(rawText) {
   }
 
   if (deps.length === 0 && isPlainObject(parsed.dependencies)) {
+    const seenObjs = new WeakSet();
+    let visitedNodes = 0;
+    const MAX_LOCK_NODES = 50000;
     const walkDeps = (obj, depth) => {
-      if (depth > 16 || deps.length >= MAX_PACKAGES_PER_MANIFEST || !isPlainObject(obj)) return;
+      if (depth > 16 || deps.length >= MAX_PACKAGES_PER_MANIFEST || visitedNodes >= MAX_LOCK_NODES || !isPlainObject(obj)) return;
+      if (seenObjs.has(obj)) return;
+      seenObjs.add(obj);
       for (const [name, meta] of Object.entries(obj)) {
-        if (deps.length >= MAX_PACKAGES_PER_MANIFEST) break;
+        visitedNodes += 1;
+        if (deps.length >= MAX_PACKAGES_PER_MANIFEST || visitedNodes >= MAX_LOCK_NODES) break;
         if (FORBIDDEN_KEYS.has(name) || !isPlainObject(meta)) continue;
         if (typeof meta.version === 'string') add(name, meta.version);
         if (isPlainObject(meta.dependencies)) walkDeps(meta.dependencies, depth + 1);
@@ -1591,7 +1597,7 @@ function parseRequirementsTxt(rawText) {
   const logicalLines = [];
   let buf = '';
   for (const rawLine of rawLines) {
-    const trimmedRight = rawLine.replace(/\s+$/, '');
+    const trimmedRight = rawLine.trimEnd();
     if (!buf && trimmedRight.trimStart().startsWith('#')) {
       continue;
     }
@@ -1615,7 +1621,7 @@ function parseRequirementsTxt(rawText) {
 
     // Match pinned versions like `requests[security,socks]==2.31.0`, `requests [security] == 2.31.0`, or `urllib3===1.26.18`.
     // Require version token to end cleanly (whitespace, comma, or EOL) so wildcards like `==2.31.*` are not truncated.
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:===|==)\s*([A-Za-z0-9.+!_-]+)(?=$|\s|,)/.exec(spec);
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:[ \t]*\[[^\]]*\])?[ \t]*(?:===|==)[ \t]*([A-Za-z0-9.+!_-]+)(?=$|\s|,)/.exec(spec);
     if (!m) continue;
     const name = m[1].trim();
     const version = m[2].trim();

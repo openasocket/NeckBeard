@@ -27,6 +27,8 @@ const {
   assertNoAncestorSymlinks,
   isPlainObject,
   readRegularFileBounded,
+  trimChars,
+  trimTrailingChars,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const {
@@ -970,13 +972,14 @@ function sanitizeSourceName(source) {
     .replace(EXTRA_INVISIBLE_RE, '')
     .replace(FULLWIDTH_DELIM_RE, (ch) => FULLWIDTH_DELIM_MAP[ch] || '');
   raw = stripInvisibleChars(raw);
-  raw = raw
-    .replace(BARE_FENCE_TOKEN_RE, 'external')
-    .replace(WIRE_TAG_RE, 'external')
-    .replace(/[^a-zA-Z0-9._:/-]/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^[_.:/-]+|[_.:/-]+$/g, '')
-    .slice(0, 64);
+  raw = trimChars(
+    raw
+      .replace(BARE_FENCE_TOKEN_RE, 'external')
+      .replace(WIRE_TAG_RE, 'external')
+      .replace(/[^a-zA-Z0-9._:/-]/g, '_')
+      .replace(/_+/g, '_'),
+    '_.:/-'
+  ).slice(0, 64);
   return raw || 'external';
 }
 
@@ -1226,7 +1229,7 @@ function normalizeBrowserHost(rawHostname) {
   const unbracketed = lowered.startsWith('[') && lowered.endsWith(']')
     ? lowered.slice(1, -1)
     : lowered;
-  return unbracketed.replace(/\.+$/, '');
+  return trimTrailingChars(unbracketed, '.');
 }
 
 function isDisallowedBrowserHost(host) {

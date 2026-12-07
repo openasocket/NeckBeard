@@ -11,9 +11,11 @@ const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
 const {
   appendNoFollow,
+  dirInodeKey,
   filterWindowsPathext,
   isPlainObject,
   readRegularFileBounded,
+  trimTrailingChars,
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getDynamicPeerStoreFiles } = require('./ensemble');
@@ -35,8 +37,11 @@ const CREW_PEER_FILES = Object.freeze(
 const RAINMAKER_INBOX_FILE = '.rainmaker-inbox.jsonl';
 const MAX_FILES = 20000;
 const MAX_BYTES = 200 * 1024;
+const MAX_TOTAL_SCAN_BYTES = 16 * 1024 * 1024;
+const DEFAULT_SCAN_TIMEOUT_MS = 15000;
+const MAX_JSON_NODES = 10000;
 const SRC = /\.(py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|php|cs|swift|sh|yml|yaml)$/;
-const SKIP = /(^|\/)(node_modules|vendor|dist|build|out|target|coverage|\.next|\.venv|venv|__pycache__|\.claude|\.worktrees|\.maestro|Auto Run Docs|Plans|docs|benches|fuzz|tests?|__tests__|spec|fixtures|migrations)(\/|$)|\.(test|spec|min|d)\.[a-z]+$|_(test|spec)\.(rs|go|py|ts|js)$/;
+const SKIP = /(^|\/)(node_modules|vendor|dist|build|out|target|coverage|\.next|\.venv|venv|__pycache__|\.claude|\.worktrees|\.maestro|Auto Run Docs|Plans|docs|benches|fuzz|tests?|__tests__|spec|fixtures|migrations)(\/|$)|\.(test|spec|min|bundle|chunk|d)\.[a-z]+$|_(test|spec)\.(rs|go|py|ts|js)$|(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum|uv\.lock)$/i;
 const SAFE_PATH = /^[\w.@+\/-]+$/; // a path with odd characters is skipped, never echoed
 const GIT_SCRUBBED_ENV_UPPER = new Set([
   'NODE_OPTIONS',
@@ -122,13 +127,13 @@ function formatCapNotice(totalFiles, cap, walkBounded = false) {
 const CATEGORIES = [
   ['entry points (HTTP, RPC, CLI, queues)', /\b(?:app|router|server|api|hono)\.(?:get|post|put|patch|delete|all|use|route)\s*\(|@(?:app|router|bp)\.(?:route|get|post|put|delete)\b|@(?:Get|Post|Put|Delete|Patch|RequestMapping|Controller)\b|\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE)\b|\bhttp\.HandleFunc\b|\bfetch\s*\(\s*req(?:uest)?\b|\baddEventListener\(\s*['"]fetch['"]|\bargparse\b|\bprocess\.argv\b|\bconsumer\.|\bon_message\b/],
   ['shell and code execution', /\bchild_process\b|\bexec(?:File)?Sync\s*\(|\bspawn(?:Sync)?\s*\(|\bsubprocess\.|\bos\.system\s*\(|\bos\.popen\s*\(|\beval\s*\(|\bnew Function\s*\(|\bexec\.Command\s*\(|\bRuntime\.getRuntime\(\)\.exec\b|`[^`]*\$\(/],
-  ['raw SQL', /\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^;\n]{0,80}\b(?:FROM|INTO|SET|WHERE)\b[^\n]*(?:\$\{|\+\s*\w|%s|f["']|\.format\()|\.(?:raw|unsafe|exec)\s*\(\s*[`'"]|\bexecute\s*\(\s*f["']/i],
-  ['deserialization and parsers', /\bpickle\.loads?\b|\byaml\.load\s*\((?![^)]*SafeLoader)|\bmarshal\.loads\b|\bObjectInputStream\b|\bunserialize\s*\(|\bXMLParser\b|\bDOMParser\b|\bxml2js\b|\blibxml\b/],
+  ['raw SQL', /\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^;\n]{0,80}\b(?:FROM|INTO|SET|WHERE)\b[^\n]{0,200}(?:\$\{|\+\s*\w|%s|f["']|\.format\()|\.(?:raw|unsafe|exec)\s*\(\s*[`'"]|\bexecute\s*\(\s*f["']/i],
+  ['deserialization and parsers', /\bpickle\.loads?\b|\byaml\.load\s*\((?![^()\n]{0,200}SafeLoader)|\bmarshal\.loads\b|\bObjectInputStream\b|\bunserialize\s*\(|\bXMLParser\b|\bDOMParser\b|\bxml2js\b|\blibxml\b/],
   ['outbound requests (SSRF)', /\bfetch\s*\(\s*(?!['"`]https?:)[^)]|\baxios\.(?:get|post|request)\s*\(\s*(?!['"`])|\brequests\.(?:get|post|request)\s*\(\s*(?!['"])|\burllib\.request\.urlopen\b|\bhttp\.Get\s*\(\s*[a-z]/],
   ['file paths built at runtime', /\b(?:readFile|writeFile|createReadStream|createWriteStream|unlink|rm)(?:Sync)?\s*\(\s*(?:path\.join\s*\()?[^'"`)\s]|\bopen\s*\(\s*(?:os\.path\.join|f["'])|\bsend_file\s*\(|\bsendFile\s*\(/],
   ['auth, sessions and tokens', /\b(?:jwt|jsonwebtoken|jose|bcrypt|argon2|scrypt|passport|set-cookie|setCookie|authorization|oauth2?|oidc|csrf|verifyToken|verify_token|authenticate|authorize|requireAuth|checkPermission|ed25519_dalek|VerifyingKey|SigningKey|api[_-]?key)\b/i],
   ['crypto and randomness', /\bcreateCipher(?:iv)?\b|\bcreateHash\s*\(\s*['"](?:md5|sha1)['"]|\bhashlib\.(?:md5|sha1)\b|\bMath\.random\s*\(|\brandom\.(?:random|randint|choice)\s*\(|\bDES\b|\bECB\b/],
-  ['secrets and config from the environment', /\bprocess\.env\.[A-Z_]*(?:KEY|SECRET|TOKEN|PASS|PRIVATE)[A-Z_]*|\bos\.environ\b[^\n]*(?:KEY|SECRET|TOKEN|PASS)|\benv\.[A-Z_]*(?:KEY|SECRET|TOKEN)[A-Z_]*/],
+  ['secrets and config from the environment', /\bprocess\.env\.[A-Z_]*(?:KEY|SECRET|TOKEN|PASS|PRIVATE)[A-Z_]*|\bos\.environ\b[^\n]{0,200}(?:KEY|SECRET|TOKEN|PASS)|\benv\.[A-Z_]*(?:KEY|SECRET|TOKEN)[A-Z_]*/],
   ['LLM and agent calls (prompt injection)', /\banthropic\b|\bopenai\b|\bmessages\.create\s*\(|\bchat\.completions\b|\btool_use\b|\bfunction_call\b|\bmcp\b|\bMcpServer\b|\blangchain\b|\badditionalContext\b/i],
 ];
 
@@ -275,7 +280,7 @@ function decodeBase64Text(token) {
   const hasStd = trimmed.includes('+') || trimmed.includes('/');
   const hasUrl = trimmed.includes('-') || trimmed.includes('_');
   if (hasStd && hasUrl) return null;
-  const unpadded = trimmed.replace(/=+$/, '');
+  const unpadded = trimTrailingChars(trimmed, '=');
   const padCount = trimmed.length - unpadded.length;
   if (padCount > 2 || unpadded.includes('=') || (padCount > 0 && trimmed.length % 4 !== 0) || unpadded.length % 4 === 1) return null;
   const estimated = Math.floor((unpadded.length * 3) / 4);
@@ -418,6 +423,11 @@ function listFiles(root, opts = {}) {
   } catch { /* not a git repo */ }
   const out = [];
   const walkLimit = Number.isFinite(cap) ? Math.max(cap * 4, 80000) : Infinity;
+  const visitedDirs = new Set();
+  try {
+    const rootKey = dirInodeKey(fs.lstatSync(root));
+    if (rootKey) visitedDirs.add(rootKey);
+  } catch { /* ignore */ }
   (function walk(dir, depth) {
     if (depth > 8 || out.length >= walkLimit) return;
     let entries = [];
@@ -427,8 +437,21 @@ function listFiles(root, opts = {}) {
       if (e.name === '.git' || e.name === 'node_modules') continue;
       if (e.name.startsWith('.') && e.name !== '.github') continue;
       if (e.isSymbolicLink && e.isSymbolicLink()) continue;
-      const rel = path.relative(root, path.join(dir, e.name)).split(path.sep).join('/');
-      if (e.isDirectory()) { if (!SKIP.test(rel + '/')) walk(path.join(dir, e.name), depth + 1); } else out.push(rel);
+      const full = path.join(dir, e.name);
+      const rel = path.relative(root, full).split(path.sep).join('/');
+      if (e.isDirectory()) {
+        if (!SKIP.test(rel + '/')) {
+          let st;
+          try { st = fs.lstatSync(full); } catch { continue; }
+          if (st.isSymbolicLink() || !st.isDirectory()) continue;
+          const key = dirInodeKey(st);
+          if (key && visitedDirs.has(key)) continue;
+          if (key) visitedDirs.add(key);
+          walk(full, depth + 1);
+        }
+      } else {
+        out.push(rel);
+      }
     }
   })(root, 0);
   return out;
@@ -454,13 +477,18 @@ function buildSurface(root, opts = {}) {
   );
   const files = scan.files;
   const hits = CATEGORIES.map(() => []);
+  const maxTotalBytes = Number.isFinite(opts.maxTotalBytes) && opts.maxTotalBytes > 0 ? opts.maxTotalBytes : MAX_TOTAL_SCAN_BYTES;
+  const deadline = Date.now() + (Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_SCAN_TIMEOUT_MS);
+  let totalBytes = 0;
   for (const f of files) {
+    if (totalBytes >= maxTotalBytes || Date.now() > deadline) break;
     let text;
     try {
       const full = resolveContainedRepoPath(root, f);
       if (!full) continue;
       text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
+    totalBytes += Buffer.byteLength(text, 'utf8');
     CATEGORIES.forEach(([, re], i) => { if (re.test(text)) hits[i].push(f); });
   }
   const lines = [];
@@ -483,13 +511,13 @@ function buildSurface(root, opts = {}) {
 // High-precision multi-language boundary sink detectors (JS/TS, Rust, Python, Go, Swift, Java, Ruby)
 // used by buildBoundaryMap() to map a project's real external [ext] and internal [int] architecture.
 const BOUNDARY_DETECTORS = {
-  cliIn: /\b(?:process\.argv|process\.stdin|readInput\s*\(|parseArgs\s*\(|commander\b|yargs\b|argparse\b|sys\.argv\b|click\.(?:command|group)|typer\.Typer|clap::|#\[derive\([^)]*(?:Parser|Subcommand|Args)\b|#\[command\(|std::env::args|env::args(?:_os)?\s*\(|os\.Args\b|flag\.(?:Parse|String|Int|Bool)|cobra\.Command|ParsableCommand)\b/,
+  cliIn: /\b(?:process\.argv|process\.stdin|readInput\s*\(|parseArgs\s*\(|commander\b|yargs\b|argparse\b|sys\.argv\b|click\.(?:command|group)|typer\.Typer|clap::|#\[derive\([^()\n]{0,200}(?:Parser|Subcommand|Args)\b|#\[command\(|std::env::args|env::args(?:_os)?\s*\(|os\.Args\b|flag\.(?:Parse|String|Int|Bool)|cobra\.Command|ParsableCommand)\b/,
   webhookIn: /\b(?:webhook|stripe\.webhooks|verifyWebhook|svix|consumer\.(?:run|subscribe)|on_message\b|kafka|rdkafka|amqp|sqs|pubsub)\b/i,
   httpIn: /\b(?:app|router|server|api|hono|fastify)\.(?:get|post|put|patch|delete|all|use|route)\s*\(|@(?:app|router|bp)\.(?:route|get|post|put|delete|patch)\b|@(?:Get|Post|Put|Delete|Patch|RequestMapping|Controller)\b|\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE)\b|\bhttp\.(?:HandleFunc|ListenAndServe)\b|\baddEventListener\(\s*['"]fetch['"]|\bipcMain\.(?:handle|on)\s*\(|#\[tauri::command\]|\b(?:axum::Router|actix_web|HttpServer::new|warp::Filter|tonic::transport::Server|rocket::build|FastAPI\s*\(|APIRouter\s*\(|gin\.(?:Default|New)|chi\.NewRouter|echo\.New|fiber\.New|WebSocketServer)\b/,
   httpOut: /\b(?:fetch\s*\(|axios\.(?:get|post|put|delete|request)\s*\(|https?\.request\s*\(|got\s*\(|reqwest::|ureq::|hyper::Client|requests\.(?:get|post|put|delete|request)\s*\(|httpx\.(?:AsyncClient|Client|get|post)|aiohttp\.ClientSession|urllib\.request\.urlopen|http\.(?:Get|Post|NewRequest)\s*\(|URLSession\.shared)\b/,
   auth: /\b(?:jwt|jsonwebtoken|jose|bcrypt|argon2|scrypt|pbkdf2|passport|set-cookie|setCookie|req\.headers\.authorization|Bearer\s+|oauth2?|oidc|saml|csrf|verifyToken|verify_token|authenticate|authorize|requireAuth|require_auth|checkPermission|hasPermission|api[_-]?key|ed25519_dalek|VerifyingKey|SigningKey|cosign|dsse|timingSafeEqual)\b/i,
-  sql: /\b(?:SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b|\b(?:rusqlite|sqlx::|diesel::|sea_orm|better-sqlite3|sqlite3|prisma\.|drizzle|knex|sequelize|sqlalchemy|cursor\.execute|Connection::open)\b/i,
-  fs: /\b(?:fs\.(?:readFile|writeFile|appendFile|open|unlink|rm|cp|mkdir|readdir|stat|lstat|realpath|exists)(?:Sync)?|readFileSync|writeFileSync|appendFileSync|existsSync|mkdirSync|readdirSync|unlinkSync|rmSync|cpSync|realpathSync|createReadStream|createWriteStream|std::fs::|tokio::fs::|fs::(?:read_to_string|read|write|OpenOptions|create_dir|remove_file|remove_dir|copy|rename)|File::(?:open|create)|NamedTempFile|Path\([^)]+\)\.(?:read_text|write_text|read_bytes|write_bytes|open)|shutil\.(?:copy|rmtree|move)|os\.(?:ReadFile|WriteFile|OpenFile|Create|RemoveAll)|ioutil\.(?:ReadFile|WriteFile))\b/,
+  sql: /\b(?:SELECT[ \t]+[^\n;]{1,200}[ \t]+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b|\b(?:rusqlite|sqlx::|diesel::|sea_orm|better-sqlite3|sqlite3|prisma\.|drizzle|knex|sequelize|sqlalchemy|cursor\.execute|Connection::open)\b/i,
+  fs: /\b(?:fs\.(?:readFile|writeFile|appendFile|open|unlink|rm|cp|mkdir|readdir|stat|lstat|realpath|exists)(?:Sync)?|readFileSync|writeFileSync|appendFileSync|existsSync|mkdirSync|readdirSync|unlinkSync|rmSync|cpSync|realpathSync|createReadStream|createWriteStream|std::fs::|tokio::fs::|fs::(?:read_to_string|read|write|OpenOptions|create_dir|remove_file|remove_dir|copy|rename)|File::(?:open|create)|NamedTempFile|Path\([^()\n]{1,200}\)\.(?:read_text|write_text|read_bytes|write_bytes|open)|shutil\.(?:copy|rmtree|move)|os\.(?:ReadFile|WriteFile|OpenFile|Create|RemoveAll)|ioutil\.(?:ReadFile|WriteFile))\b/,
   serde: /\b(?:JSON\.parse\s*\(|serde_json::(?:from_str|from_slice|from_reader|from_value)|toml::from_str|serde_yaml::from_|bincode::deserialize|yaml\.(?:load|safe_load)|pickle\.loads?|marshal\.loads|ObjectInputStream|unserialize\s*\(|XMLParser|DOMParser|xml2js|prost::Message)\b/,
   proc: /\b(?:child_process|exec(?:File)?Sync\s*\(|spawn(?:Sync)?\s*\(|execFile\s*\(|std::process::Command|tokio::process::Command|Command::new\s*\(|subprocess\.(?:run|Popen|call|check_output)|os\.system\s*\(|os\.popen\s*\(|exec\.Command\s*\(|Runtime\.getRuntime\(\)\.exec|\beval\s*\(|new Function\s*\()\b/,
   crypto: /\b(?:createHash|createHmac|createCipher(?:iv)?|createDecipher(?:iv)?|crypto\.subtle|crypto\.(?:sign|verify|randomBytes)|sha2::|Sha256|Sha512|ed25519_dalek|hmac::|ring::|aes_gcm|chacha20poly1305|rustls|hashlib\.(?:sha256|sha512|blake2b|md5|sha1)|hmac\.new|crypto\/(?:sha256|ed25519|hmac|tls|aes))\b/,
@@ -520,7 +548,12 @@ function buildBoundaryMap(root = process.cwd(), maxPerCategory = 16, opts = {}) 
   const limit = Math.max(1, Number(maxPerCategory) || 16);
   const add = (arr, item) => { if (arr.length < limit && !arr.includes(item)) arr.push(item); };
 
+  const maxTotalBytes = Number.isFinite(opts.maxTotalBytes) && opts.maxTotalBytes > 0 ? opts.maxTotalBytes : MAX_TOTAL_SCAN_BYTES;
+  const deadline = Date.now() + (Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_SCAN_TIMEOUT_MS);
+  let totalBytes = 0;
+
   for (const f of files) {
+    if (totalBytes >= maxTotalBytes || Date.now() > deadline) break;
     if (/^\.github\/workflows\/.+\.(?:yml|yaml)$/.test(f)) {
       add(ext.supply, `${f}->ci`);
       continue;
@@ -532,6 +565,7 @@ function buildBoundaryMap(root = process.cwd(), maxPerCategory = 16, opts = {}) 
       if (!full) continue;
       text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
+    totalBytes += Buffer.byteLength(text, 'utf8');
 
     // External ingress (http-in, cli-in, webhook-in) & egress (http-out)
     const inTags = [];
@@ -593,10 +627,13 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
   const files = scan.files;
   const modStats = new Map();
   const knownModules = new Set();
-  const fileContents = [];
+  const flowSet = new Set();
+  const relImportRe = /(?:require\s*\(\s*['"](\.[^'"]+)['"]\s*\)|from\s+['"](\.[^'"]+)['"])/g;
+  const rustImportRe = /\buse\s+crate::([a-zA-Z0-9_]+)/g;
   let boundaryFileCount = 0;
   let totalBridges = 0;
 
+  // Pass 1: discover module names from file paths (zero file reads, zero retained file bodies)
   for (const f of files) {
     const mod = moduleNameForRelPath(f);
     knownModules.add(mod);
@@ -610,6 +647,15 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
         int: new Set(),
       });
     }
+  }
+
+  // Pass 2: stream files one at a time within cumulative byte & wall-clock budgets
+  const maxTotalBytes = Number.isFinite(opts.maxTotalBytes) && opts.maxTotalBytes > 0 ? opts.maxTotalBytes : MAX_TOTAL_SCAN_BYTES;
+  const deadline = Date.now() + (Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_SCAN_TIMEOUT_MS);
+  let totalBytes = 0;
+
+  for (const f of files) {
+    const mod = moduleNameForRelPath(f);
     const ms = modStats.get(mod);
     ms.files += 1;
 
@@ -620,6 +666,7 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
       continue;
     }
     if (/\.(?:yml|yaml)$/.test(f)) continue;
+    if (totalBytes >= maxTotalBytes || Date.now() > deadline) continue;
 
     let text;
     try {
@@ -627,8 +674,7 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
       if (!full) continue;
       text = readRegularFileBounded(full, MAX_BYTES, f, root);
     } catch { continue; }
-
-    fileContents.push({ file: f, mod, text });
+    totalBytes += Buffer.byteLength(text, 'utf8');
 
     let hasExt = false;
     let hasInt = false;
@@ -654,15 +700,8 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
       ms.bridges += 1;
       totalBridges += 1;
     }
-  }
 
-  // Extract directed inter-module import / data-flow edges (JS/TS require/import, Rust crate::, Python from/import)
-  const flowSet = new Set();
-  const relImportRe = /(?:require\s*\(\s*['"](\.[^'"]+)['"]\s*\)|from\s+['"](\.[^'"]+)['"])/g;
-  const rustImportRe = /\buse\s+crate::([a-zA-Z0-9_]+)/g;
-
-  for (const { file, mod, text } of fileContents) {
-    const dir = path.posix.dirname(file);
+    const dir = path.posix.dirname(f);
     for (const m of text.matchAll(relImportRe)) {
       const spec = m[1] || m[2];
       if (!spec) continue;
@@ -939,13 +978,30 @@ function sanitizeProjectConfig(cfg = {}) {
   return out;
 }
 
-function collectJsonStrings(value, out = [], depth = 0, state = { depthExceeded: false }) {
-  if (depth > 8) { state.depthExceeded = true; return out; }
+function collectJsonStrings(value, out = [], depth = 0, state = null) {
+  const st = state || { depthExceeded: false, nodesExceeded: false, nodes: 0, seen: new WeakSet() };
+  if (!st.seen) st.seen = new WeakSet();
+  if (typeof st.nodes !== 'number') st.nodes = 0;
+  if (depth > 8) { st.depthExceeded = true; return out; }
   if (value === null || value === undefined) return out;
+  st.nodes += 1;
+  if (st.nodes > MAX_JSON_NODES) { st.nodesExceeded = true; return out; }
   if (typeof value === 'string') { out.push(value); return out; }
-  if (Array.isArray(value)) { for (const item of value) collectJsonStrings(item, out, depth + 1, state); return out; }
   if (typeof value === 'object') {
-    for (const [k, v] of Object.entries(value)) { out.push(k); collectJsonStrings(v, out, depth + 1, state); }
+    if (st.seen.has(value)) return out;
+    st.seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (st.nodesExceeded) break;
+        collectJsonStrings(item, out, depth + 1, st);
+      }
+      return out;
+    }
+    for (const [k, v] of Object.entries(value)) {
+      if (st.nodesExceeded) break;
+      out.push(k);
+      collectJsonStrings(v, out, depth + 1, st);
+    }
   }
   return out;
 }
@@ -965,7 +1021,7 @@ function checkNeckbeardJson(text) {
   if (hit) {
     return `sensitive value or absolute path/URL ("${hit.slice(0, 32)}...") in .neckbeard.json. Store only numeric load targets and repo-relative file paths with closed sink tags`;
   }
-  const depthState = { depthExceeded: false };
+  const depthState = { depthExceeded: false, nodesExceeded: false, nodes: 0, seen: new WeakSet() };
   for (const s of collectJsonStrings(parsed, [], 0, depthState)) {
     const strHit = findSensitiveMatch(s);
     if (strHit) {
@@ -975,6 +1031,9 @@ function checkNeckbeardJson(text) {
   if (depthState.depthExceeded) {
     return '.neckbeard.json exceeds maximum nesting depth of 8';
   }
+  if (depthState.nodesExceeded) {
+    return `.neckbeard.json exceeds maximum JSON node count of ${MAX_JSON_NODES}`;
+  }
   return null;
 }
 
@@ -982,7 +1041,7 @@ function checkNeckbeardJson(text) {
 function parseLoadMetrics(text) {
   const s = String(text || '').toLowerCase();
   const metrics = {};
-  const re = /(\d+(?:\.\d+)?)\s*([km])?\s*(rps|req\/s|req\/sec|requests\/s|requests\/sec|qps|rpm|req\/m|req\/min|requests\/min|rows?|records?|items?|entries|users?|clients?|tenants?|writers?|concurrent(?:\s+\w+)?|kb|mb|gb|tb)\b/g;
+  const re = /(?<![\d.])(\d{1,12}(?:\.\d{1,6})?)\s*([km])?\s*(rps|req\/s|req\/sec|requests\/s|requests\/sec|qps|rpm|req\/m|req\/min|requests\/min|rows?|records?|items?|entries|users?|clients?|tenants?|writers?|concurrent(?:\s+\w+)?|kb|mb|gb|tb)\b/g;
   for (const m of s.matchAll(re)) {
     let val = Number(m[1]);
     if (m[2] === 'k') val *= 1000;
@@ -1007,9 +1066,13 @@ function parseLoadMetrics(text) {
 // Checks whether a `risk:` comment's revisit trigger has been reached or exceeded by the project's load in .neckbeard.json.
 function checkRiskLoadExpiry(commentText, projectLoadOrConfig) {
   const raw = String(commentText || '');
-  // Extract the revisit/trigger tail if present (e.g. after "revisit", "when", ">", ">=", "above", "exceeds", or the last comma).
-  const triggerMatch = /(?:revisit\b[^,;]*|when\b[^,;]*|(?:>|>=|above|over|exceeds|past)\s*\d[\s\S]*)$/i.exec(raw);
-  const triggerPart = triggerMatch ? triggerMatch[0] : (raw.split(',').slice(2).join(',') || raw);
+  // Extract the revisit/trigger tail in O(N): first check after the last comma/semicolon for revisit/when clauses,
+  // then check comparison triggers across the full comment without backtracking.
+  const lastSep = Math.max(raw.lastIndexOf(','), raw.lastIndexOf(';'));
+  const tail = lastSep >= 0 ? raw.slice(lastSep + 1) : raw;
+  const tailMatch = /\b(?:revisit|when)\b[\s\S]*/i.exec(tail);
+  const cmpMatch = !tailMatch ? /(?:>=|>|\b(?:above|over|exceeds|past))\s*\d[\s\S]*/i.exec(raw) : null;
+  const triggerPart = tailMatch ? tailMatch[0] : cmpMatch ? cmpMatch[0] : (raw.split(',').slice(2).join(',') || raw);
   const triggerMetrics = parseLoadMetrics(triggerPart);
   if (Object.keys(triggerMetrics).length === 0) return { expired: false };
 
@@ -1281,20 +1344,26 @@ function checkCrewStoreJson(rawText, fileName = '') {
       let row;
       try { row = JSON.parse(lines[i]); } catch { return `invalid JSONL on line ${i + 1}`; }
       if (!row || typeof row !== 'object' || Array.isArray(row)) return `line ${i + 1} must be a JSON object`;
-      for (const val of collectJsonStrings(row)) {
+      const rowState = { depthExceeded: false, nodesExceeded: false, nodes: 0, seen: new WeakSet() };
+      for (const val of collectJsonStrings(row, [], 0, rowState)) {
         const valHit = findSensitiveMatch(val);
         if (valHit) return `line ${i + 1} contains sensitive value (${valHit.slice(0, 32)})`;
       }
+      if (rowState.depthExceeded) return `line ${i + 1} exceeds maximum nesting depth of 8`;
+      if (rowState.nodesExceeded) return `line ${i + 1} exceeds maximum JSON node count of ${MAX_JSON_NODES}`;
     }
     return null;
   }
   let parsed;
   try { parsed = JSON.parse(s); } catch { return 'invalid JSON'; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'root must be a JSON object';
-  for (const val of collectJsonStrings(parsed)) {
+  const objState = { depthExceeded: false, nodesExceeded: false, nodes: 0, seen: new WeakSet() };
+  for (const val of collectJsonStrings(parsed, [], 0, objState)) {
     const valHit = findSensitiveMatch(val);
     if (valHit) return `contains sensitive value (${valHit.slice(0, 32)})`;
   }
+  if (objState.depthExceeded) return 'exceeds maximum nesting depth of 8';
+  if (objState.nodesExceeded) return `exceeds maximum JSON node count of ${MAX_JSON_NODES}`;
   return null;
 }
 

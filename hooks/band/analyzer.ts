@@ -43,7 +43,7 @@ const LANGUAGE_SYMBOL_PATTERNS: Array<{ matchExt: RegExp; extractors: RegExp[] }
   },
   {
     matchExt: /\.rb$/,
-    extractors: [/^\s*def\s+(?:self\.)?([A-Za-z]\w*[?!]?)/gm],
+    extractors: [/^[ \t]*def[ \t]+(?:self\.)?([A-Za-z]\w*[?!]?)/gm],
   },
 ]
 
@@ -54,7 +54,7 @@ const TRUST_SINK_DETECTORS: Array<{ sinkTag: string; pattern: RegExp }> = [
   },
   {
     sinkTag: 'cli-in',
-    pattern: /\b(?:process\.argv|process\.stdin|readInput\s*\(|parseArgs\s*\(|commander\b|yargs\b|argparse\b|sys\.argv\b|click\.(?:command|group)|typer\.Typer|clap::|#\[derive\([^)]*(?:Parser|Subcommand|Args)\b|#\[command\(|std::env::args|env::args(?:_os)?\s*\(|os\.Args\b|flag\.Parse|cobra\.Command)\b/,
+    pattern: /\b(?:process\.argv|process\.stdin|readInput\s*\(|parseArgs\s*\(|commander\b|yargs\b|argparse\b|sys\.argv\b|click\.(?:command|group)|typer\.Typer|clap::|#\[derive\([^()\n]{0,200}(?:Parser|Subcommand|Args)\b|#\[command\(|std::env::args|env::args(?:_os)?\s*\(|os\.Args\b|flag\.Parse|cobra\.Command)\b/,
   },
   {
     sinkTag: 'webhook-in',
@@ -70,7 +70,7 @@ const TRUST_SINK_DETECTORS: Array<{ sinkTag: string; pattern: RegExp }> = [
   },
   {
     sinkTag: 'sql',
-    pattern: /\b(?:SELECT\s+.+\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b|\b(?:rusqlite|sqlx::|diesel::|sea_orm|better-sqlite3|sqlite3|prisma\.|drizzle|knex|sequelize|sqlalchemy|cursor\.execute|Connection::open)\b/i,
+    pattern: /\b(?:SELECT[ \t]+[^\n;]{1,200}[ \t]+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b|\b(?:rusqlite|sqlx::|diesel::|sea_orm|better-sqlite3|sqlite3|prisma\.|drizzle|knex|sequelize|sqlalchemy|cursor\.execute|Connection::open)\b/i,
   },
   {
     sinkTag: 'fs',
@@ -106,15 +106,21 @@ export function isProductionSourceFile(filePath: string): boolean {
   return isTrackedCodeFile(filePath) && !IGNORED_PATH_SEGMENTS.test(filePath) && !NON_PROD_FILENAME.test(filePath)
 }
 
+function trimTrailingSlashes(s: string): string {
+  let end = s.length
+  while (end > 0 && s[end - 1] === '/') end -= 1
+  return end === s.length ? s : s.slice(0, end)
+}
+
 export function isWithinWorkspace(filePath: string, workspaceRoot: string): boolean {
   const normFile = filePath.replace(/\\/g, '/')
-  const normRoot = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normRoot = trimTrailingSlashes(workspaceRoot.replace(/\\/g, '/'))
   return normFile === normRoot || normFile.startsWith(`${normRoot}/`)
 }
 
 export function toWorkspaceRelativePath(filePath: string, workspaceRoot: string): string {
   const normFile = filePath.replace(/\\/g, '/')
-  const normRoot = workspaceRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normRoot = trimTrailingSlashes(workspaceRoot.replace(/\\/g, '/'))
   return normFile.startsWith(`${normRoot}/`) ? normFile.slice(normRoot.length + 1) : normFile
 }
 
@@ -232,8 +238,8 @@ export function evaluateTestOutput(stdout: string, hasError: boolean): GateTestS
   }
   return {
     verdict: hasError ? 'failing' : 'passing',
-    passCount: extractCount(/(\d+) (?:passed|passing)\b/) ?? extractCount(/(?:ℹ |# )pass (\d+)/),
-    failCount: extractCount(/(\d+) (?:failed|failing)\b/) ?? extractCount(/(?:ℹ |# )fail (\d+)/),
+    passCount: extractCount(/\b(\d+) (?:passed|passing)\b/) ?? extractCount(/(?:ℹ |# )pass (\d+)/),
+    failCount: extractCount(/\b(\d+) (?:failed|failing)\b/) ?? extractCount(/(?:ℹ |# )fail (\d+)/),
   }
 }
 

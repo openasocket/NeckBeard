@@ -13,6 +13,7 @@ const _act = require('./activation');
 
 const fs = require('fs');
 const path = require('path');
+const { trimTrailingChars } = require('../lib/fs-safe');
 const {
   readInput,
   readLevel,
@@ -71,17 +72,70 @@ const EMPTY_STRING_RHS_RE = /^(?:''|""|``)\s*(?:[;,)}\]]|$)/;
 
 // EL-04: Generic "credential assigned a literal" rule active at default full and paranoid levels; placeholders pass.
 const GENERIC_SECRET = /\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*["'`]([^"'`\s]{12,})["'`]/i;
-const PLACEHOLDER = /(example|changeme|change_me|dummy|placeholder|your[_-]|xxxx|\*\*\*\*|<[^>]+>|\$\{|process\.env|os\.environ|getenv|test|fake|redacted)/i;
+const PLACEHOLDER = /(example|changeme|change_me|dummy|placeholder|your[_-]|xxxx|\*\*\*\*|<[^>]{1,120}>|\$\{|process\.env|os\.environ|getenv|test|fake|redacted)/i;
 
 const UNSAFE_CODE = [
   ['TLS verification turned off', /\bverify\s*=\s*False\b|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0|CURLOPT_SSL_VERIFYPEER\s*,\s*(?:false|0)/],
 ];
 
+function matchShellPipeToShell(text) {
+  let offset = 0;
+  for (const stmt of String(text || '').split(/[;&\n]/)) {
+    if (stmt.includes('|')) {
+      const pipes = stmt.split('|');
+      let pipeOff = offset;
+      for (let idx = 0; idx < pipes.length - 1; idx++) {
+        if (/\b(?:curl|wget)\b/.test(pipes[idx]) && /^\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/.test(pipes[idx + 1])) {
+          return pipeOff;
+        }
+        pipeOff += pipes[idx].length + 1;
+      }
+    }
+    offset += stmt.length + 1;
+  }
+  return -1;
+}
+
+function matchShellTlsDisabled(text) {
+  const s = String(text || '');
+  const envHit = /NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)/.exec(s);
+  if (envHit) return envHit.index;
+  let lineOff = 0;
+  for (const line of s.split('\n')) {
+    if (/\bgit\s+config\b/.test(line) && /\bhttp\.sslVerify\s+false\b/.test(line)) {
+      const m = /\bgit\s+config\b/.exec(line);
+      return lineOff + (m ? m.index : 0);
+    }
+    let segOff = lineOff;
+    for (const seg of line.split(/[;&|]/)) {
+      if (/\bcurl\b/.test(seg) && /\s(?:-k|--insecure)\b/.test(seg)) {
+        const m = /\bcurl\b/.exec(seg);
+        return segOff + (m ? m.index : 0);
+      }
+      segOff += seg.length + 1;
+    }
+    lineOff += line.length + 1;
+  }
+  return -1;
+}
+
+function matchShellGitNoVerify(text) {
+  let segOff = 0;
+  for (const seg of String(text || '').split(/[\n;&|]/)) {
+    if (/\bgit\s+(?:commit|push)\b/.test(seg) && /\s--no-verify\b/.test(seg)) {
+      const m = /\bgit\s+(?:commit|push)\b/.exec(seg);
+      return segOff + (m ? m.index : 0);
+    }
+    segOff += seg.length + 1;
+  }
+  return -1;
+}
+
 const UNSAFE_SHELL = [
-  ['piping a download straight into a shell', /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/],
-  ['TLS verification turned off', /\bcurl\b[^\n;&|]*\s(?:-k|--insecure)\b|NODE_TLS_REJECT_UNAUTHORIZED=0|GIT_SSL_NO_VERIFY=(?:1|true)|\bgit\s+config\b[^\n]*http\.sslVerify\s+false/],
+  ['piping a download straight into a shell', matchShellPipeToShell],
+  ['TLS verification turned off', matchShellTlsDisabled],
   ['world-writable permissions', /\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx|o\+w)\b/],
-  ['skipping git hooks', /\bgit\s+(?:commit|push)\b[^\n;&|]*\s--no-verify\b/],
+  ['skipping git hooks', matchShellGitNoVerify],
 ];
 
 function lineOf(text, index) {
@@ -93,7 +147,7 @@ function normalizeTool(tool) {
 }
 
 function normalizeSegment(seg) {
-  return String(seg || '').replace(/:.*$/, '').replace(/[. ]+$/, '').toLowerCase();
+  return trimTrailingChars(String(seg || '').replace(/:.*$/, ''), '. ').toLowerCase();
 }
 
 function normalizePosix(rawPath, cwdPosix = '') {
@@ -236,16 +290,29 @@ function tokenizeShell(segment) {
 
 function extractShellMutatedPaths(command) {
   const targets = [];
+  const seenTargets = new Set();
+  const addTarget = (op, rawPath, norm, line) => {
+    const key = `${op}\0${norm}`;
+    if (seenTargets.has(key)) return;
+    seenTargets.add(key);
+    targets.push({ op, raw: rawPath, norm, line });
+  };
   const raw = String(command || '');
   if (!raw.trim()) return targets;
 
   // 1. Redirections (>file, >> file, >|file, 1>file)
-  const redirRe = /(?:^|[^<])(?:\d+|&)?(?:>>?|>\||<>)\s*("[^"]+"|'[^']+'|[^\s;&|]+)/g;
+  const redirRe = /(?:^|(?<![<\d]))(?:\d{1,4}|&)?(?:>>?|>\||<>)\s*("[^"\n]+"|'[^'\n]+'|[^\s;&|]+)/g;
   let m;
+  let lastIdx = 0;
+  let curLine = 1;
   while ((m = redirRe.exec(raw)) !== null) {
+    for (let k = lastIdx; k < m.index; k++) {
+      if (raw.charCodeAt(k) === 10) curLine += 1;
+    }
+    lastIdx = m.index;
     const t = m[1];
     if (t && !t.startsWith('&')) {
-      targets.push({ op: 'redirect', raw: t, norm: normalizePosix(t), line: lineOf(raw, m.index) });
+      addTarget('redirect', t, normalizePosix(t), curLine);
     }
   }
 
@@ -275,7 +342,7 @@ function extractShellMutatedPaths(command) {
     }
     const pushTarget = (op, p) => {
       if (!p || p === '-' || p === '--') return;
-      targets.push({ op, raw: p, norm: normalizePosix(p, simCwd), line: 1 });
+      addTarget(op, p, normalizePosix(p, simCwd), 1);
     };
 
     if (['rm', 'unlink', 'shred', 'rmdir', 'touch', 'chmod', 'chown', 'chattr', 'sponge', 'tee'].includes(cmd)) {
@@ -336,7 +403,7 @@ function extractShellMutatedPaths(command) {
     } else if (cmd === 'sqlite3' && /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|VACUUM|REPLACE|ATTACH)\b/i.test(seg)) {
       for (const a of args) if (!a.startsWith('-')) pushTarget('sqlite3', a);
     } else if (['node', 'python', 'python3', 'ruby'].includes(cmd)) {
-      if (/\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree|Path\([^)]+\)\.write_|open\([^)]*['"][wax+])/i.test(seg)) {
+      if (/\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlink|unlinkSync|rmSync|rmdirSync|renameSync|truncateSync|copyFileSync|symlinkSync|symlink|createWriteStream|os\.remove|os\.unlink|os\.symlink|shutil\.rmtree|Path\([^()\n]{1,256}\)\.write_|open\([^()\n]{0,256}['"][wax+])/i.test(seg)) {
         const quoted = seg.match(/["']([^"'\n]+)["']/g) || [];
         for (const q of quoted) {
           const inner = q.slice(1, -1);
@@ -473,7 +540,7 @@ function findSiblingStoreTamper(tool, input, env = process.env, cwd = process.cw
 
 function classifyMemoryTarget(normPath, env = process.env) {
   if (!normPath) return null;
-  const p = normPath.replace(/\/+$/, '');
+  const p = trimTrailingChars(normPath, '/');
   const resolvedCrew = normalizePosix(path.resolve(crewConfigDir(env)));
   const isInsideEnclave = p.startsWith(`${resolvedCrew}/enclaves/`) || /(?:^|\/)enclaves\/[^/]+\//.test(p);
   const isInsideCommercial = !isInsideEnclave && (
@@ -590,9 +657,14 @@ function findSecret(text, level = 'full') {
 }
 
 function findUnsafe(text, list) {
-  for (const [kind, re] of list) {
-    const m = re.exec(text);
-    if (m) return { kind, line: lineOf(text, m.index) };
+  for (const [kind, matcher] of list) {
+    if (typeof matcher === 'function') {
+      const idx = matcher(text);
+      if (idx >= 0) return { kind, line: lineOf(text, idx) };
+    } else {
+      const m = matcher.exec(text);
+      if (m) return { kind, line: lineOf(text, m.index) };
+    }
   }
   return null;
 }
@@ -655,10 +727,45 @@ function findSourceDlpViolation(text) {
 }
 
 function stripCommentsPreserveLines(text) {
-  return String(text || '')
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, (m, p1) => p1 + ' '.repeat(m.length - p1.length));
+  const s = String(text || '');
+  const len = s.length;
+  const out = new Array(len);
+  let i = 0;
+  let noBlockClose = false;
+  let noHtmlClose = false;
+  while (i < len) {
+    const ch = s[i];
+    if (!noBlockClose && ch === '/' && s[i + 1] === '*') {
+      const close = s.indexOf('*/', i + 2);
+      if (close !== -1) {
+        const end = close + 2;
+        for (let k = i; k < end; k++) out[k] = s[k] === '\n' ? '\n' : ' ';
+        i = end;
+        continue;
+      }
+      noBlockClose = true;
+    }
+    if (!noHtmlClose && ch === '<' && s[i + 1] === '!' && s[i + 2] === '-' && s[i + 3] === '-') {
+      const close = s.indexOf('-->', i + 4);
+      if (close !== -1) {
+        const end = close + 3;
+        for (let k = i; k < end; k++) out[k] = s[k] === '\n' ? '\n' : ' ';
+        i = end;
+        continue;
+      }
+      noHtmlClose = true;
+    }
+    if (ch === '/' && s[i + 1] === '/' && (i === 0 || (s[i - 1] !== ':' && s[i - 1] !== '\\'))) {
+      while (i < len && s[i] !== '\n') {
+        out[i] = ' ';
+        i += 1;
+      }
+      continue;
+    }
+    out[i] = ch;
+    i += 1;
+  }
+  return out.join('');
 }
 
 function findDynamicInnerHtml(text, where) {

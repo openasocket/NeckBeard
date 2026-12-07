@@ -19,6 +19,7 @@ const {
   assertNonEmptyPath,
   assertNotSymlinkIfExists,
   assertNoAncestorSymlinks,
+  dirInodeKey,
   filterWindowsPathext,
   isPlainObject,
   readRegularFileBounded,
@@ -48,6 +49,9 @@ const MAX_OUT_OF_SCOPE_PATTERNS = 256;
 const MAX_GLOB_PATTERN_LEN = 256;
 const MAX_GLOB_WILDCARDS = 8;
 const MAX_WALK_DEPTH = 12;
+const DEFAULT_DEBT_TIMEOUT_MS = 15 * 1000;
+const MAX_DEBT_MARKERS = 2000;
+const MAX_DEBT_LINE_LENGTH = 16384;
 
 const DEFAULT_MARKERS = Object.freeze(['risk', 'shortcut', 'ponytail']);
 const EXTERNAL_CATEGORIES = Object.freeze(['ingress', 'egress', 'supply']);
@@ -85,7 +89,7 @@ const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@:-]{1,128}$/;
 // Source file extensions scanned by --debt (excludes markdown/json/lockfiles/binaries).
 const DEBT_SRC_RE = /\.(?:py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|kts|php|cs|swift|sh|bash|zsh|c|h|cc|cpp|cxx|hpp|sql|lua|ex|exs|scala|tf|hcl|svelte|vue|astro)$/i;
 // Vendored, generated, build, doc, and test/fixture paths skipped by --debt.
-const DEBT_SKIP_RE = /(^|\/)(?:node_modules|vendor|third_party|dist|build|out|target|coverage|\.next|\.nuxt|\.venv|venv|__pycache__|\.git|\.local|\.ai-audit|\.crew|\.claude|\.worktrees|\.maestro|rustygraphify-out|Auto Run Docs|Plans|docs|benches|fuzz|tests?|__tests__|spec|fixtures|migrations)(\/|$)|\.(?:test|spec|min|d)\.[a-z]+$|_(?:test|spec)\.(?:rs|go|py|ts|js)$/i;
+const DEBT_SKIP_RE = /(^|\/)(?:node_modules|vendor|third_party|dist|build|out|target|coverage|\.next|\.nuxt|\.venv|venv|__pycache__|\.git|\.local|\.ai-audit|\.crew|\.claude|\.worktrees|\.maestro|rustygraphify-out|Auto Run Docs|Plans|docs|benches|fuzz|tests?|__tests__|spec|fixtures|migrations)(\/|$)|\.(?:test|spec|min|bundle|chunk|d)\.[a-z]+$|_(?:test|spec)\.(?:rs|go|py|ts|js)$|(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum|uv\.lock)$/i;
 const SAFE_REL_PATH_RE = /^[\w.@+\/-]+$/;
 
 // Deterministic illegal-deferral detectors: `risk:` may only defer a cache or a queue,
@@ -117,7 +121,13 @@ const ILLEGAL_DEFERRAL_RULES = Object.freeze([
   ],
 ]);
 
-const TRIGGER_CLAUSE_RE = /(?:revisit\b[^;]*|when\b[^;]*|until\b[^;]*|(?:>|>=|above|over|exceeds?|crosses?|past)\s*\d[^;]*)$/i;
+function extractTriggerClause(text) {
+  const s = String(text || '');
+  const lastSemi = s.lastIndexOf(';');
+  const tail = lastSemi >= 0 ? s.slice(lastSemi + 1) : s;
+  const m = /(?:\b(?:revisit|when|until)\b|(?:>=|>|\b(?:above|over|exceeds?|crosses?|past))\s*\d)[\s\S]*/i.exec(tail);
+  return m ? m[0].trim() : '';
+}
 const CEILING_PHRASE_RE = /\b(?:below|under|up\s+to|max|at\s+most)\s+\d[\d,.]*(?:\s*[km])?\s*(?:rps|req\/s|req\/sec|requests\/s|requests\/sec|qps|rpm|req\/m|req\/min|requests\/min|rows?|records?|items?|entries|users?|clients?|tenants?|writers?|sessions?|concurrent(?:\s+\w+)?|kb|mb|gb|tb)\b|<\s*\d[\d,.]*(?:\s*[km])?\s*(?:rps|req\/s|req\/sec|requests\/s|requests\/sec|qps|rpm|req\/m|req\/min|requests\/min|rows?|records?|items?|entries|users?|clients?|tenants?|writers?|sessions?|concurrent(?:\s+\w+)?|kb|mb|gb|tb)\b/i;
 const TRIGGER_INDICATOR_RE = /\b(?:revisit|when|until|once|above|over|exceeds?|crosses?|past|ceiling|threshold|limit|before\s+(?:scaling|ga|launch|prod)|after\s+\d)\b|(?:>|>=)\s*\d/i;
 const REASON_INDICATOR_RE = /\b(?:safe|fine|ok|okay|acceptable|bounded|small|low|single[- ]?(?:node|host|user|tenant|writer|process|instance)|fits?\s+in|under\s+\d|below\s+\d|because|current\s+load|today|for\s+now|only\s+\d|few\s+\w+|rare|infrequent)\b|<\s*\d/i;
@@ -186,7 +196,7 @@ function parseExtendedLoadMetrics(text) {
   const normalized = normalizeDigitCommas(text);
   const metrics = parseLoadMetrics(normalized);
   const lower = normalized.toLowerCase();
-  const sessionRe = /(\d+(?:\.\d+)?)\s*([km])?\s*sessions?\b/g;
+  const sessionRe = /(?<![\d.])(\d{1,12}(?:\.\d{1,6})?)\s*([km])?\s*sessions?\b/g;
   for (const m of lower.matchAll(sessionRe)) {
     let val = Number(m[1]);
     if (m[2] === 'k') val *= 1000;
@@ -700,6 +710,11 @@ function listDebtCandidateFiles(repoRoot, opts = {}, env = process.env, spawnImp
   if (!rawFiles || rawFiles.length === 0) {
     rawFiles = [];
     const walkLimit = Number.isFinite(cap) ? Math.max(cap * 4, 80000) : Infinity;
+    const visitedDirs = new Set();
+    try {
+      const rootKey = dirInodeKey(fs.lstatSync(repoRoot));
+      if (rootKey) visitedDirs.add(rootKey);
+    } catch { /* ignore */ }
     const walk = (dir, depth) => {
       if (depth > MAX_WALK_DEPTH || rawFiles.length >= walkLimit) return;
       let entries;
@@ -720,6 +735,12 @@ function listDebtCandidateFiles(repoRoot, opts = {}, env = process.env, spawnImp
         const rel = path.relative(repoRoot, full).split(path.sep).join('/');
         if (entry.isDirectory()) {
           if (!DEBT_SKIP_RE.test(rel + '/')) {
+            let st;
+            try { st = fs.lstatSync(full); } catch { continue; }
+            if (st.isSymbolicLink() || !st.isDirectory()) continue;
+            const key = dirInodeKey(st);
+            if (key && visitedDirs.has(key)) continue;
+            if (key) visitedDirs.add(key);
             walk(full, depth + 1);
           }
         } else if (entry.isFile()) {
@@ -823,7 +844,10 @@ function extractDebtMarkers(filePath, content, markers = DEFAULT_MARKERS) {
   let inBlock = false;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
-    const { commentText, nextInBlock } = extractLineCommentText(lines[idx], inBlock);
+    if (hits.length >= MAX_DEBT_MARKERS) break;
+    const rawLine = lines[idx];
+    if (rawLine.length > MAX_DEBT_LINE_LENGTH) continue;
+    const { commentText, nextInBlock } = extractLineCommentText(rawLine, inBlock);
     inBlock = nextInBlock;
     if (!commentText) continue;
 
@@ -831,7 +855,8 @@ function extractDebtMarkers(filePath, content, markers = DEFAULT_MARKERS) {
     if (!match) continue;
 
     const marker = match[1].toLowerCase();
-    const body = match[2].replace(/\s*\*\/\s*$/, '').trim();
+    let body = match[2].trim();
+    if (body.endsWith('*/')) body = body.slice(0, -2).trim();
     if (!body) continue;
 
     hits.push({
@@ -863,9 +888,9 @@ function parseMarkerSegments(body) {
   let reason = '';
   let trigger = '';
 
-  const triggerMatch = TRIGGER_CLAUSE_RE.exec(normalizedForSplit);
-  if (triggerMatch) {
-    trigger = triggerMatch[0].trim();
+  const extractedTrigger = extractTriggerClause(normalizedForSplit);
+  if (extractedTrigger) {
+    trigger = extractedTrigger;
   } else if (parts.length >= 3) {
     trigger = parts.slice(2).join(', ').trim();
   }
@@ -1167,9 +1192,10 @@ function scanDebt(repoRoot, opts = {}, deps = {}) {
   let skippedFiles = 0;
   let scannedBytes = 0;
   let byteCapHit = false;
+  const deadline = Date.now() + (Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_DEBT_TIMEOUT_MS);
 
   for (const relFile of scan.files) {
-    if (scannedBytes >= maxTotalBytes) {
+    if (scannedBytes >= maxTotalBytes || classified.length >= MAX_DEBT_MARKERS || Date.now() > deadline) {
       byteCapHit = true;
       break;
     }

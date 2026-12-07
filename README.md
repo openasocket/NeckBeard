@@ -370,7 +370,13 @@ NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal 
 </p>
 
 <p align="center">
-  <a href="https://neckbeard.tech"><img src="assets/seal.png" width="380" alt="Built & Audited with NeckBeard — Principal-Engineer Verified"></a>
+  <a href="https://neckbeard.tech">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
+      <img src="assets/seal.png" width="210" height="210" alt="NeckBeard 3-Gate Verification Seal — Safe, Fast at Load, Done">
+    </picture>
+  </a>
 </p>
 
 > [!IMPORTANT]
@@ -387,7 +393,7 @@ NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal 
 **Full "Built & Audited with NeckBeard" Value Seal (Markdown):**
 
 ```markdown
-[![Built & Audited with NeckBeard — Principal-Engineer Verified](https://neckbeard.tech/assets/seal.png)](https://neckbeard.tech)
+[![NeckBeard 3-Gate Verification Seal — Safe · Fast@Load · Done](https://neckbeard.tech/assets/seal.png)](https://neckbeard.tech)
 ```
 
 **One-Click AI Agent Prompt (Audit, Fix & Add the Badge):**
@@ -400,13 +406,13 @@ Run /neckbeard-audit on this repository, refactor or rewrite every confirmed Mus
 
 | Asset | Dimensions | Variant / Notes |
 |---|---|---|
-| `assets/logo.png` / `assets/logo-dark.png` | `677 × 845` | Light & dark mode logo (`logo-dark.png` is the only `-dark.png` variant on disk) |
+| `assets/logo.png` / `assets/logo-dark.png` | `677 × 845` | Light & dark mode portrait logo (`logo-dark.png` is the canonical die-cut sticker source) |
 | `assets/badge.png` / `assets/badge.svg` | `912 × 56` / `456 × 28` (`viewBox="0 0 456 28"`) | Compact README pill (`badge.png` is 2× raster of `badge.svg`) |
 | `assets/hero.png` | `1760 × 920` | README hero banner (rendered at `width="880"`) |
 | `assets/ladder.png` | `1760 × 1060` | 6-rung minimalist question ladder diagram |
 | `assets/gates.png` | `1760 × 880` | Three Gates (`Safe`, `Fast@Load`, `Done`) diagram |
 | `assets/review.png` | `1760 × 940` | Concrete-proof review & audit workflow diagram |
-| `assets/seal.png` / `assets/seal.svg` | `660 × 316` / `380 × 182` (`viewBox="0 0 660 316"`) | Full "Built & Audited with NeckBeard" value seal |
+| `assets/seal.{png,svg}` (`-dark`, `-light`) | `512 × 512` (`viewBox="0 0 512 512"`) | Canonical `512×512` serrated tax-stamp verification seal (`seal.*` = dark default; `seal-dark.*` / `seal-light.*` variants) |
 | `assets/social-card.png` | `1280 × 640` | OpenGraph / repository social preview card |
 
 `package.json` `files` and `scripts/install-all.js` distribute `assets/*.svg` only—PNGs are excluded from npm packs and synced plugin caches to keep installs lightweight.
@@ -446,5 +452,11 @@ AGPL-3.0-only — see [LICENSE](./LICENSE). Commercial dual-licensing for propri
 ---
 
 <p align="center">
-  <a href="https://neckbeard.tech"><img src="assets/seal.png" width="380" alt="Built & Audited with NeckBeard — Principal-Engineer Verified"></a>
+  <a href="https://neckbeard.tech">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/seal-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/seal-light.png">
+      <img src="assets/seal.png" width="210" height="210" alt="NeckBeard 3-Gate Verification Seal — Safe, Fast at Load, Done">
+    </picture>
+  </a>
 </p>

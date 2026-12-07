@@ -83,12 +83,17 @@ test('skill directory layout', () => {
     'engine/gate-scan.js',
     'scripts/install-all.js',
     'scripts/install-tools.js',
+    'scripts/build-assets.py',
     'pi-extension/index.js',
     '.opencode/plugins/neckbeard.mjs',
     'assets/badge.svg',
     'assets/badge.png',
     'assets/seal.svg',
     'assets/seal.png',
+    'assets/seal-dark.svg',
+    'assets/seal-dark.png',
+    'assets/seal-light.svg',
+    'assets/seal-light.png',
     'AGENTS.md',
   ]) {
     assert.strictEqual(fs.existsSync(p(required)), true, `${required} must exist`);
@@ -743,9 +748,11 @@ test('all assets/*.svg files are valid UTF-8 and well-formed XML', () => {
     .readdirSync(assetsDir)
     .filter((name) => name.endsWith('.svg'))
     .sort();
-  assert.ok(svgFiles.length >= 2, `expected at least 2 SVG files in assets/, found ${svgFiles.length}`);
+  assert.ok(svgFiles.length >= 4, `expected at least 4 SVG files in assets/, found ${svgFiles.length}`);
   assert.ok(svgFiles.includes('badge.svg'), 'assets/badge.svg must exist');
   assert.ok(svgFiles.includes('seal.svg'), 'assets/seal.svg must exist');
+  assert.ok(svgFiles.includes('seal-dark.svg'), 'assets/seal-dark.svg must exist');
+  assert.ok(svgFiles.includes('seal-light.svg'), 'assets/seal-light.svg must exist');
 
   const decoder = new TextDecoder('utf-8', { fatal: true });
   for (const name of svgFiles) {
@@ -799,6 +806,93 @@ test('all assets/*.svg files are valid UTF-8 and well-formed XML', () => {
     () => assertWellFormedSvgXml('<svg xmlns="http://www.w3.org/2000/svg"><title>2 > 1</title></svg>', 'hostile-gt'),
     /stray unescaped "<" or ">"/
   );
+});
+
+test('verification seals enforce 512x512 RGBA transparent canvas, dark-default polarity, and exact PNG/SVG parity', () => {
+  const zlib = require('zlib');
+  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  function inspectPng512Rgba(rel) {
+    const buf = fs.readFileSync(p(rel));
+    assert.ok(buf.length > 33 && buf.subarray(0, 8).equals(PNG_SIG), `${rel} must have valid PNG signature`);
+    assert.strictEqual(buf.subarray(12, 16).toString('ascii'), 'IHDR', `${rel} must start with IHDR`);
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    const bitDepth = buf[24];
+    const colorType = buf[25];
+    assert.strictEqual(width, 512, `${rel} width must be 512`);
+    assert.strictEqual(height, 512, `${rel} height must be 512`);
+    assert.strictEqual(bitDepth, 8, `${rel} bit depth must be 8`);
+    assert.strictEqual(colorType, 6, `${rel} color type must be 6 (RGBA)`);
+
+    // Extract IDAT chunks and verify top-left corner pixel (0,0) is transparent outside the serrated rosette
+    const idatParts = [];
+    let offset = 8;
+    while (offset + 12 <= buf.length) {
+      const len = buf.readUInt32BE(offset);
+      const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+      if (type === 'IDAT') {
+        idatParts.push(buf.subarray(offset + 8, offset + 8 + len));
+      }
+      offset += 12 + len;
+    }
+    const raw = zlib.inflateSync(Buffer.concat(idatParts));
+    const stride = 1 + width * 4;
+    assert.strictEqual(raw.length, stride * height, `${rel} inflated RGBA buffer size mismatch`);
+    // Pixel (0,0) on scanline 0 (after filter byte): any PNG filter (None/Sub/Up/Avg/Paeth) leaves first pixel raw
+    const alphaTopLeft = raw[4];
+    assert.strictEqual(alphaTopLeft, 0, `${rel} outer corner (0,0) must be transparent (alpha=0), got ${alphaTopLeft}`);
+    return buf;
+  }
+
+  const pairs = [
+    ['assets/seal.png', 'assets/seal.svg'],
+    ['assets/seal-dark.png', 'assets/seal-dark.svg'],
+    ['assets/seal-light.png', 'assets/seal-light.svg'],
+  ];
+
+  const pngByPath = {};
+  const svgByPath = {};
+  for (const [pngRel, svgRel] of pairs) {
+    const pngBuf = inspectPng512Rgba(pngRel);
+    const svgText = readText(svgRel);
+    assert.match(svgText, /\bwidth="512"/, `${svgRel} must declare width="512"`);
+    assert.match(svgText, /\bheight="512"/, `${svgRel} must declare height="512"`);
+    assert.match(svgText, /\bviewBox="0 0 512 512"/, `${svgRel} must declare viewBox="0 0 512 512"`);
+    const m = svgText.match(/href="data:image\/png;base64,([A-Za-z0-9+/=]+)"/);
+    assert.ok(m, `${svgRel} must embed lossless PNG data URI`);
+    const embedded = Buffer.from(m[1], 'base64');
+    assert.strictEqual(
+      embedded.equals(pngBuf),
+      true,
+      `${svgRel} embedded PNG must match ${pngRel} byte-for-byte`
+    );
+    pngByPath[pngRel] = pngBuf;
+    svgByPath[svgRel] = svgText;
+  }
+
+  // Dark-identity polarity contract: default seal.{png,svg} === seal-dark.{png,svg} !== seal-light.{png,svg}
+  assert.strictEqual(
+    pngByPath['assets/seal.png'].equals(pngByPath['assets/seal-dark.png']),
+    true,
+    'Dark-identity persona: assets/seal.png must match assets/seal-dark.png'
+  );
+  assert.strictEqual(
+    svgByPath['assets/seal.svg'],
+    svgByPath['assets/seal-dark.svg'],
+    'Dark-identity persona: assets/seal.svg must match assets/seal-dark.svg'
+  );
+  assert.strictEqual(
+    pngByPath['assets/seal-dark.png'].equals(pngByPath['assets/seal-light.png']),
+    false,
+    'assets/seal-dark.png and assets/seal-light.png must be distinct themes'
+  );
+
+  // README must render the square medallion with prefers-color-scheme <picture> switching
+  const readme = readText('README.md');
+  assert.match(readme, /srcset="assets\/seal-dark\.png"/, 'README.md must reference assets/seal-dark.png');
+  assert.match(readme, /srcset="assets\/seal-light\.png"/, 'README.md must reference assets/seal-light.png');
+  assert.match(readme, /src="assets\/seal\.png"\s+width="210"/, 'README.md must render square seal at width="210"');
 });
 
 test('package.json files allowlist and .github/workflows/ci.yml hygiene', () => {

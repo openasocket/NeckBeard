@@ -40,6 +40,7 @@ const {
   validateRepoRoot,
   executeTool,
 } = require('./foundry-bridge');
+const { emitGateScanWins } = require('../hooks/wins');
 const {
   MAX_FILES,
   findSensitiveMatch,
@@ -2502,6 +2503,21 @@ function runGateScan(options = {}, deps = {}) {
 
   const fullReportPath = maybeWriteFullReport(payload, artifact, scopeInfo.repoRoot, stdoutLimit);
 
+  if (
+    findings.length > 0 &&
+    env.CREW_WINS_DISABLE !== '1' &&
+    (deps.emitWins === true || deps.cli === true || Boolean(env.CREW_CONFIG_DIR))
+  ) {
+    try {
+      emitGateScanWins({
+        findings,
+        cwd: scopeInfo.repoRoot,
+        env,
+        artifactPath: fullReportPath,
+      });
+    } catch { /* best-effort; fail-closed symlink rejection prevents unsafe writes */ }
+  }
+
   return {
     exitCode: status === 'fail' ? 1 : 0,
     fullReportPath,
@@ -2777,7 +2793,7 @@ function runScan(argv, deps = {}) {
 
 function main(argv = process.argv.slice(2)) {
   try {
-    const result = runScan(argv);
+    const result = runScan(argv, { cli: true });
     if (typeof result.text === 'string') {
       process.stdout.write(result.text);
     } else {

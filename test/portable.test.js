@@ -28,6 +28,13 @@ test('hook file split and host adapter manifests', () => {
   const codexPlugin = readJson('.codex-plugin/plugin.json');
   const pkg = readJson('package.json');
   assert.ok(Array.isArray(claudePlugin.hooks) && claudePlugin.hooks.some((h) => h.includes('hooks/claude-hooks.json')));
+  assert.strictEqual(
+    claudePlugin.hooks.some((h) => h.includes('claude-band.json')),
+    false,
+    '.claude-plugin/plugin.json must not register competing claude-band.json AbovePrompt HUD (handed off to CrewFlashMob)'
+  );
+  const claudeBand = readJson('hooks/claude-band.json');
+  assert.deepStrictEqual(claudeBand.modules, [], 'deprecated hooks/claude-band.json must register zero competing modules');
   assert.strictEqual('hooks' in codexPlugin, false, '.codex-plugin/plugin.json must not declare dead hooks field');
   assert.strictEqual(fs.existsSync(p('skills/plugin.json')), false, 'stray skills/plugin.json must not exist');
 
@@ -71,6 +78,7 @@ test('skill directory layout', () => {
     'hooks/band/analyzer.ts',
     'hooks/band/dashboard.ts',
     'hooks/band-import.js',
+    'hooks/wins.js',
     'hooks/audit-plan.js',
     'hooks/rerun-plan.js',
     'hooks/memory.js',

@@ -14,8 +14,6 @@
     "vibes"
   ],
   "hooks": [
-    "./hooks/claude-hooks.json",
-    "./hooks/claude-band.json"
-  ],
-  "types": "./hooks/band/types.d.ts"
+    "./hooks/claude-hooks.json"
+  ]
 }

@@ -5,12 +5,11 @@ const _act = require('./activation');
 //   - "/neckbeard load [value]" views or saves the project's default load parameters (strictly censored).
 //   - "/neckbeard map" builds/refreshes the concise internal & external trust-boundary map.
 //   - "/neckbeard share [on|off]" toggles git sharing of .neckbeard.json (default: shared in repo root).
-//   - "/neckbeard band [on|off|import|board]" controls the Claude Code banner and local telemetry board.
+//   - "/neckbeard band [on|off|import|board]" prints the CrewFlashMob handoff notice (dashboard & CLI bars moved to crew-flashmob).
 
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
-const { readInput, readLevel, writeLevel, normalizeLevel, stateDir, claudeDir, emitContext, rules,   defaultLevel,
+const { readInput, readLevel, writeLevel, normalizeLevel, stateDir, emitContext, rules, defaultLevel,
 } = require('./lib');
 const {
   detectCrewEnsemble,
@@ -113,11 +112,6 @@ function handleSubcommand(cmd, cwd) {
     const boundaries = buildBoundaryMap(cwd, 16, scanOpts);
     const architecture = buildArchitectureMap(cwd, 16, 24, scanOpts);
     const saved = writeProjectConfig(cwd, { boundaries, architecture }, process.env, scanOpts);
-    try {
-      const childEnv = cmd.uncapped ? { ...process.env, NECKBEARD_UNCAPPED: '1' } : process.env;
-      const child = spawn(process.execPath, [path.join(__dirname, 'band-import.js')], { cwd, env: childEnv, detached: true, stdio: 'ignore' });
-      child.unref();
-    } catch { /* best-effort */ }
     const capNotice = boundaries.notice || architecture.notice;
     const suffix = capNotice ? `\nWARNING: ${capNotice}` : '';
     return `NECKBEARD trust-boundary & architecture map updated (${saved.shared ? '.neckbeard.json, shared' : 'local'}).\n\n${formatProjectContext(cwd, process.env, { ...scanOpts, liveMap: boundaries, architecture })}${suffix}`;
@@ -173,26 +167,7 @@ function handleSubcommand(cmd, cwd) {
   }
 
   if (cmd.action === 'band') {
-    const flagFile = path.join(claudeDir(), '.neckbeard-band');
-    if (cmd.value === 'import' || cmd.value === 'board') {
-      try {
-        const args = [path.join(__dirname, 'band-import.js')];
-        if (cmd.value === 'board') args.push('--open');
-        const child = spawn(process.execPath, args, { cwd, detached: true, stdio: 'ignore' });
-        child.unref();
-      } catch { /* best-effort */ }
-      return cmd.value === 'board'
-        ? 'NECKBEARD local telemetry board is building and opening (~/.config/neckbeard/band/board.html). Confirm in one short line.'
-        : 'NECKBEARD background telemetry import started (reading .ai-audit/ VIBES data and past session transcripts into ~/.config/neckbeard/band/). Confirm in one short line.';
-    }
-    let cur = 'on';
-    try { cur = fs.readFileSync(flagFile, 'utf8').trim() === 'off' ? 'off' : 'on'; } catch { /* default on */ }
-    const next = cmd.value === 'toggle' ? (cur === 'off' ? 'on' : 'off') : cmd.value;
-    try {
-      fs.mkdirSync(path.dirname(flagFile), { recursive: true });
-      fs.writeFileSync(flagFile, next);
-    } catch { /* best-effort */ }
-    return `NECKBEARD Claude Code band is now ${next}. Confirm in one short line.`;
+    return 'NECKBEARD standalone dashboard, graphs, metrics, and CLI status/config bars have moved to CrewFlashMob (`crew-flashmob`). Run `crew-flashmob dashboard` for Crew HQ (works 100% standalone — no Crew Desktop required; NeckBeard emits verifiable wins to ~/.config/crew/telemetry/wins.jsonl; run `/neckbeard-gain` for a local text summary). Confirm in one short line.';
   }
 
   return '';

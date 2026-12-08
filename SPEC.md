@@ -57,14 +57,14 @@ NeckBeard/
 │   ├── neckbeard-rerun/SKILL.md       # Mitigation coverage & compliance vs a prior audit (not a re-audit)
 │   ├── neckbeard-debt/SKILL.md        # risk: / shortcut: ledger & load-trigger expiry checks
 │   ├── neckbeard-map/SKILL.md         # Trust-boundary & inter-module architecture map builder
-│   ├── neckbeard-gain/SKILL.md        # Local telemetry & 5-pillar VIBES Command Center
+│   ├── neckbeard-gain/SKILL.md        # Local telemetry, VIBES scoreboard & verifiable Wins/VVUs (CrewFlashMob HQ)
 │   └── neckbeard-memory/SKILL.md      # Unified $CREW_CONFIG_DIR 3-Tier Memory Inspector
 ├── hooks/
 │   ├── claude-hooks.json              # Claude Code SessionStart, SubagentStart, UserPromptSubmit, PreToolUse
-│   ├── claude-band.json               # Claude Code AbovePrompt HUD manifest
+│   ├── claude-band.json               # Deprecated handoff shim (CLI bars & dashboard moved to CrewFlashMob)
 │   ├── cursor-hooks.json              # Cursor v1 lifecycle hooks manifest
 │   ├── cursor-adapter.js              # Cursor v1 hook payload/exit-code adapter (exit 2 deny)
-│   ├── statusline.sh                  # Optional Claude Code terminal statusline widget
+│   ├── statusline.sh                  # Deprecated handoff shim (CLI status bars moved to CrewFlashMob)
 │   ├── activation.js                  # Standalone silent standby, one-shot & /crew on|off coordinator
 │   ├── audit-plan.js                  # Tracked-file chunking, --security focus & playbook emitter for /neckbeard-audit
 │   ├── ensemble.js                    # §4.5 dynamic drop-in peer discovery, Layer 2 harness scoping, anti-hijack & leader election
@@ -78,8 +78,9 @@ NeckBeard/
 │   ├── subagent-start.js              # Scoped SubagentStart context propagation
 │   ├── tooling.js                     # Tri-state SlopTimize (st) & RustyGraphify runtime policy
 │   ├── vibes.js                       # Read-only .ai-audit/ VIBES 5-pillar reader
-│   ├── band-import.js                 # Local telemetry aggregator & self-contained HTML Command Center
-│   └── band/                          # Claude Code AbovePrompt HUD TypeScript modules (analyzer, dashboard, register, types)
+│   ├── wins.js                        # Zero-token symlink-safe crew.verifiable-wins.v1 Wins & VVU emitter (for CrewFlashMob HQ)
+│   ├── band-import.js                 # Local telemetry summary & CrewFlashMob (`crew-flashmob dashboard`) handoff shim
+│   └── band/                          # Deprecated Claude Code HUD/dashboard handoff shims (migrated to CrewFlashMob)
 ├── scripts/
 │   ├── install-all.js                 # 9-harness installer + atomic §4.5 drop-in presence registration (syncs engine/, never auto-installs CLIs)
 │   ├── install-tools.js               # Opt-in macOS/Linux/Windows safe CLI installer (12 tools across bench/lint/rust/profile, <= 8 KiB JSON)

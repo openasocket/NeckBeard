@@ -1,4 +1,5 @@
 {
+  "_deprecated": "Superseded by CrewFlashMob (`crew-flashmob`). Dashboards, graphs, metrics, and unified Claude/Codex/Antigravity CLI status & config bars now live in CrewFlashMob (`crew-flashmob dashboard`; works standalone without Crew Desktop).",
   "hooks": {},
-  "modules": ["./band/register.tsx"]
+  "modules": []
 }

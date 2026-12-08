@@ -7,12 +7,12 @@ disable-model-invocation: true
 
 # Neckbeard Map
 
-Scan the repository's tracked production source files, refresh both `"boundaries"` and `"architecture"` in `.neckbeard.json` (or `~/.config/neckbeard/projects/<repo>-<hash>.json` with a 16-char SHA-256 path hash when `shared: false`), and sync the workspace topology into `~/.config/neckbeard/telemetry/workspaces-meta.json` and `dashboard.html`.
+Scan the repository's tracked production source files and refresh both `"boundaries"` and `"architecture"` in `.neckbeard.json` (or `~/.config/neckbeard/projects/<repo>-<hash>.json` with a 16-char SHA-256 path hash when `shared: false`).
 
 ## Execution
 
 1. Run `node <neckbeard-root>/hooks/surface.js --map` in the target repository root (where `<neckbeard-root>` is the repository root or installed plugin directory such as `~/.claude/plugins/marketplaces/neckbeard` or `~/.gemini/config/plugins/neckbeard`). The default cap is `20,000` source files; if exceeded, `surface.js` emits an explicit cap notice showing the exact file count vs. cap rather than silently truncating—re-run with `--uncapped` (or `NECKBEARD_UNCAPPED=1`, or `/neckbeard-map --uncapped`) for massive repos exceeding `20,000` files.
-2. Run `node <neckbeard-root>/hooks/band-import.js --summary` in the target repository root (with `NECKBEARD_UNCAPPED=1` when uncapped) so `~/.config/neckbeard/telemetry/workspaces-meta.json` and `~/.config/neckbeard/telemetry/dashboard.html` immediately reflect the refreshed boundary and architecture maps.
+2. Optional: run `node <neckbeard-root>/hooks/band-import.js --summary` in the target repository root to display the updated boundary count alongside local VIBES, guard-block, and verifiable Wins/VVU totals (install `crew-flashmob` and run `crew-flashmob dashboard` for the standalone Crew HQ visual dashboard).
 
 ## Report Format
 

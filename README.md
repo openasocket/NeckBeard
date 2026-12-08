@@ -87,7 +87,7 @@ All **8 skills** declare `disable-model-invocation: true`, so harnesses keep the
 | [`neckbeard-rerun`](skills/neckbeard-rerun/SKILL.md) | `[original_findings.md]` | Remediation receipt | Verifies mitigations against a prior audit findings file and writes a remediation receipt (still open, changed-but-unvalidated lines, and post-audit commits/files). Not a `lite` or `complete` re-audit. |
 | [`neckbeard-debt`](skills/neckbeard-debt/SKILL.md) | `[marker]` | Read-only report | Scans tracked and untracked files for `risk:`, `shortcut:`, and `ponytail:` markers, flagging `illegal-deferral`, `expired-load-trigger`, and `.ai-audit/manifest.json` `unrecorded-decision`. |
 | [`neckbeard-map`](skills/neckbeard-map/SKILL.md) | `[--uncapped]` | Config & topology | Scans tracked production files (default `20,000`-file cap; `--uncapped` lifts the cap) to refresh `boundaries` and `architecture` in `.neckbeard.json` and `~/.config/neckbeard/telemetry/workspaces-meta.json`. |
-| [`neckbeard-gain`](skills/neckbeard-gain/SKILL.md) | `[--open]` | Read-only report / UI | Prints the local telemetry & VIBES scoreboard and opens the 5-tab Security & Engineering Command Center (`~/.config/neckbeard/telemetry/dashboard.html`). |
+| [`neckbeard-gain`](skills/neckbeard-gain/SKILL.md) | `[--open]` | Read-only report | Prints the local telemetry, VIBES, guard-block, and verifiable Wins/VVUs scoreboard (`crew-flashmob dashboard` opens CrewFlashMob's standalone Crew HQ). |
 | [`neckbeard-memory`](skills/neckbeard-memory/SKILL.md) | `[inspect\|pin\|unpin\|edit\|forget\|reset ...]` | Memory inspector | Inspects, pins, edits, forgets, or resets NeckBeard's `$CREW_CONFIG_DIR` 3-Tier Memory (`preferences`, `insights`, `learned-skills`, `dead-ends`) and audits enclave isolation. |
 
 ### Interactive Command Surface
@@ -102,7 +102,7 @@ In hook-enabled hosts (Claude Code, Cursor, Pi/Oh My Pi), invoke commands with `
 - `/neckbeard crew` — Show active Crew Universe peer status and project context.
 - `/neckbeard memory [args]` — Run the `$CREW_CONFIG_DIR` 3-Tier Memory inspector (`inspect`, `pin`, `unpin`, `edit`, `forget`, `reset`).
 - `/neckbeard rerun [args]` — Run `hooks/rerun-plan.js` against a prior audit findings file.
-- `/neckbeard band [on|off|import|board]` — Toggle the Claude Code `AbovePrompt` HUD, run background telemetry import, or build/open the local HTML board.
+- `/neckbeard band [on|off|import|board]` — Displays the CrewFlashMob handoff notice (`crew-flashmob dashboard` now owns dashboards, graphs, metrics, and CLI status/config bars — works standalone without Crew Desktop).
 - `/crew on|off|status` — Enable lazy relevance-gated Crew Universe mode across installed personas, return all personas to standby, or inspect Crew status.
 
 ### On-Demand Local Engines & Opt-In Tooling
@@ -139,27 +139,22 @@ For **trust boundaries**, NeckBeard never asks you to do its threat modeling: it
 - **Disable sharing (`/neckbeard share off`):** Moves the project's load target and boundary map out of the repository into `~/.config/neckbeard/projects/<repo>-<hash>.json` (or `$XDG_CONFIG_HOME/neckbeard/projects/<repo>-<hash>.json`), removes `.neckbeard.json` from the working tree (and untracks it via `git rm --cached`), and adds `.neckbeard.json` to `.git/info/exclude` so it is never committed.
 - **Re-enable sharing (`/neckbeard share on`):** Writes the sanitized `.neckbeard.json` back to the repository root and removes it from `.git/info/exclude` so it can be committed to Git.
 - **Automatic Boundary-Expansion Drift Alerts & Debt Expiry Triggers:**
-  - When a code change adds a new external or internal boundary sink not present in `.neckbeard.json`, NeckBeard flags the unreviewed boundary expansion (`⚠ +N boundary`) in prompt context, in the Claude Code and Pi status bars, and in [`/neckbeard-review`](skills/neckbeard-review/SKILL.md).
+  - When a code change adds a new external or internal boundary sink not present in `.neckbeard.json`, NeckBeard flags the unreviewed boundary expansion (`⚠ +N boundary`) in prompt context, in [`/neckbeard-review`](skills/neckbeard-review/SKILL.md), and as a verifiable `boundary_drift` win in `~/.config/crew/telemetry/wins.jsonl` (displayed by CrewFlashMob's Crew HQ dashboard).
   - [`/neckbeard-debt`](skills/neckbeard-debt/SKILL.md) compares `risk:` comment revisit thresholds against the load in `.neckbeard.json` and flags any deferral whose trigger has already been crossed as `expired-load-trigger` under **Must fix now**.
 
 ---
 
-## Claude Code Banner (`AbovePrompt` HUD) & Security Command Center
+## CrewFlashMob Telemetry Handoff & Verifiable Wins (`crew.verifiable-wins.v1`)
 
-In Claude Code (CLI and Desktop), NeckBeard loads [`hooks/claude-band.json`](hooks/claude-band.json) ([`hooks/band/register.tsx`](hooks/band/register.tsx)) to render an interactive HUD above the prompt input box and maintain a **100% local** JSONL telemetry store (`~/.config/neckbeard/telemetry/sessions.jsonl`) and self-contained 5-tab **NeckBeard Security & Engineering Command Center** (`~/.config/neckbeard/telemetry/dashboard.html`). An optional terminal statusline script is also shipped at [`hooks/statusline.sh`](hooks/statusline.sh).
+Only users who install **`CrewFlashMob` (`crew-flashmob`)** get the interactive HTML dashboard, graphs, metrics, and unified Claude / Codex / Antigravity CLI status & config bars (`crew-flashmob dashboard`) — which works **100% standalone with zero dependency on NeckBeard or Crew Desktop**. NeckBeard no longer builds `~/.config/neckbeard/telemetry/dashboard.html` or competes over Claude Code `statusLine` / `AbovePrompt` surfaces or Codex/Antigravity config bars. Legacy scripts ([`hooks/band-import.js`](hooks/band-import.js), [`hooks/band/register.tsx`](hooks/band/register.tsx), [`hooks/band/dashboard.ts`](hooks/band/dashboard.ts), [`hooks/claude-band.json`](hooks/claude-band.json), [`hooks/statusline.sh`](hooks/statusline.sh)) remain only as non-crashing handoff shims pointing to **`CrewFlashMob` (`crew-flashmob dashboard`)**.
 
-- **High-Value Baseline Engineering Intelligence (Even Without VIBES):**
-  - **4-Card 3-Gate & Economics Scoreboard:**
-    - **API Spend & Unit Economics:** Total spend (`$`), cost per session, cost per turn, and percentage share of All-Workspaces spend.
-    - **Prompt-Cache Dollar Savings:** Estimated dollar savings (`$ saved`) from cached read tokens and prompt-cache hit rate (`%`) benchmarked against the portfolio average.
-    - **Agent Compute vs. Wall-Clock Time (`VELOCITY`):** Quantifies total engineering volume for the selected scope by comparing cumulative **Agent Compute Hours** (total active agent execution time across all sessions, including parallel subagents/playbooks) against merged **Human Wall-Clock Time** (de-overlapped calendar execution time, showing the parallel concurrency multiplier, active calendar days, average duration per session, and `% of All-Workspaces agent time`).
-    - **Security Shield & Code Delta (`3 GATES`):** `PreToolUse` guard blocks, net refactor line delta (`+inserted / -deleted LOC`), and VIBES / TRACE issue resolution.
-  - **14-Day Cost, Session & Cache Velocity SVG Chart + Repo & Model Economics Tables:** Visualizes daily API spend and prompt-cache efficiency, ranks every local repository in a clickable scorecard, and breaks down token/cache/cost efficiency per model (`Opus`, `Sonnet`, `Haiku`).
-  - **Interactive External `[ext]` → Internal `[int]` Trust-Boundary Graph & Searchable Session Forensics:** Maps saved `.neckbeard.json` boundaries and highlights unreviewed boundary-expansion drift (`⚠ +N boundary`).
-- **Exponential 5-Pillar Deep Forensics When VIBES (`.ai-audit/`) Is Enabled:**
-  - When `.ai-audit/` ([VIBES Protocol](https://www.itsavibe.ai)) is present in a workspace, [`hooks/vibes.js`](hooks/vibes.js) and [`hooks/band-import.js`](hooks/band-import.js) unlock the **5-Pillar VIBES Hub** (`VIBES v1.1` content-addressed `manifest.entries` hash resolution & `line_start`/`line_end` file attribution, `VERIFY v1.0` DSSE & high-assurance attestation coverage, `PRISM v1.0` 3-panel SVG risk histogram + turn-by-turn risk trajectory sparkline + file hotspots, `EVOLVE v1.0` architectural decisions & reasoning chains, `TRACE v1.0` incident/IoC forensics, and a turn-level `.ai-audit/annotations.jsonl` provenance inspector).
-  - When `.ai-audit/` is not yet initialized in a selected workspace, the Command Center provides a one-click **"Preview Reference VIBES Forensics"** interactive demo and quickstart onboarding (`vibecheck init --project-name my-app --assurance-level high && vibes install-hooks && vibecheck verify`).
-- **HUD commands:** `/neckbeard band [on|off|import|board]` or `/neckbeard-gain [--open]`.
+Instead, NeckBeard stays focused on its core engineering, trust-boundary, VIBES, and guard engines and feeds **zero-token verifiable, proof-backed Wins + VVUs** for CrewFlashMob's Crew HQ dashboard via [`hooks/wins.js`](hooks/wins.js):
+
+- **Append-Only, Symlink-Safe Ledger:** Emits NDJSON records (`< 4096B`, LF-only, `O_NOFOLLOW`, `0o600`) to `$CREW_CONFIG_DIR/telemetry/wins.jsonl` (default `~/.config/crew/telemetry/wins.jsonl`) or repo-local `.crew/wins.jsonl`.
+- **Canonical `crew.verifiable-wins.v1` Schema:** Every record includes deterministic `winId`, `timestampUtc`, basename-only `project` (zero raw home/host paths), `personaId: "neckbeard"`, `displayName: "NeckBeard"`, `bucket: "scalability"`, `category` (`guard_block` | `perf_scalability` | `security_finding` | `boundary_drift`), `severity`, `title`, `location`, `evidence`, `verified`, `vvu`, and `proof: { proofType, proofRef, contentSha256, verifiedBy }`.
+- **Zero Unverified Inflation:** `verified` is strictly `true` only when backed by an observed guard denial, scan/diff artifact, or test pass (`exitCode === 0`) with a valid 64-hex `contentSha256` digest; whenever `verified === false`, `vvu` is unconditionally forced to `0`.
+- **Automatic Sources & CLI:** Emitted automatically on `PreToolUse` guard denials ([`hooks/guard.js`](hooks/guard.js)), trust-boundary drift detections ([`engine/risk-diff.js`](engine/risk-diff.js)), high/critical structural gate findings ([`engine/gate-scan.js`](engine/gate-scan.js)), and via `node hooks/wins.js --emit ...` / `/neckbeard-gain`.
+- **VIBES Protocol (`.ai-audit/`) Integration:** [`hooks/vibes.js`](hooks/vibes.js) reads `.ai-audit/` (`manifest.json`, `annotations.jsonl`, PRISM risk scores, EVOLVE decisions, TRACE incidents) read-only for `SessionStart`, `/neckbeard-review`, `/neckbeard-debt`, and `/neckbeard-gain`.
 
 ---
 
@@ -167,7 +162,7 @@ In Claude Code (CLI and Desktop), NeckBeard loads [`hooks/claude-band.json`](hoo
 
 | Harness | What it loads |
 |---|---|
-| **Claude Code** | Full plugin: loads every skill under `skills/`, [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (standby-safe session & subagent injection, `/neckbeard` & `/crew` command router, and fail-closed `PreToolUse` guard), [`hooks/claude-band.json`](hooks/claude-band.json) (`AbovePrompt` telemetry banner & local HTML board), and optional [`hooks/statusline.sh`](hooks/statusline.sh). |
+| **Claude Code** | Full plugin: loads every skill under `skills/` and [`hooks/claude-hooks.json`](hooks/claude-hooks.json) (standby-safe session & subagent injection, `/neckbeard` & `/crew` command router, and fail-closed `PreToolUse` guard). Dashboards, graphs, metrics, and unified CLI status/config bars live in **`CrewFlashMob`** (`crew-flashmob dashboard`, standalone without Crew Desktop). |
 | **Codex** | Loads [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) (`"skills": "./skills/"`, no Claude lifecycle hooks) and reads [`AGENTS.md`](AGENTS.md) for always-on workspace rules. |
 | **GitHub Copilot CLI** | Loads [`.github/plugin/plugin.json`](.github/plugin/plugin.json) (every skill under `skills/`, no hooks) and reads [`AGENTS.md`](AGENTS.md) / [`.github/copilot-instructions.md`](.github/copilot-instructions.md). |
 | **Copilot Editor & Antigravity IDE** | Read [`AGENTS.md`](AGENTS.md) from the open repository root as always-on workspace instructions. |
@@ -187,7 +182,7 @@ Full per-host install guide and adapter matrix: **[INSTALL.md](./INSTALL.md)** a
 
 **One-Command Cross-Platform Auto-Installer & Updater (Windows, macOS, Linux):**
 
-Run one command to detect and install/update **every compatible AI coding agent harness** on your machine (`Claude Code`, `Codex`, `GitHub Copilot CLI`, `Cursor`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`), register `$CREW_CONFIG_DIR/registry/personas/neckbeard.json`, persist tooling settings to `~/.config/neckbeard/config.json`, and rebuild your local Command Center:
+Run one command to detect and install/update **every compatible AI coding agent harness** on your machine (`Claude Code`, `Codex`, `GitHub Copilot CLI`, `Cursor`, `Grok CLI`, `Antigravity CLI`, `Gemini CLI`, `Pi / Oh My Pi`, `OpenCode / Kilo Code`), register `$CREW_CONFIG_DIR/registry/personas/neckbeard.json`, persist tooling settings to `~/.config/neckbeard/config.json`, and hand off dashboards, graphs & CLI status/config bars to **`CrewFlashMob`** (`crew-flashmob dashboard`):
 
 ```bash
 node scripts/install-all.js
@@ -359,7 +354,7 @@ NeckBeard (**`Ashy Larry` / `Ashy Lari`**) works standalone or as the Principal 
 | **Speed & scale** | Checked during review/audit | Baked into the writing rules (`Fast and scalable at the named number`: input limits, idempotent retries, no N+1, no races, no quadratic or blocking work) |
 | **End-user experience** | Minimal implementation of core job | Deep modules: absorb security, retry, and validation complexity inside; safe defaults and actionable failure outcomes outside |
 | **Debt ledger** | `shortcut:` comments via `/ponytail-debt` | `risk:` (and `shortcut:`) comments via `/neckbeard-debt`, flagging any `illegal-deferral` of a trust check or data-loss write |
-| **Telemetry & Band** | Local CSV ledger, Claude Code band & optional webhook | 100% local JSONL telemetry store (`sessions.jsonl`), Claude Code HUD & NeckBeard Security & Engineering Command Center (`~/.config/neckbeard/telemetry/dashboard.html`) with reuse %, refactor LOC delta, guard blocks, security issues resolved, and automatic `.ai-audit/` VIBES ingestion (zero network calls) |
+| **Telemetry & Wins** | Local CSV ledger, Claude Code band & optional webhook | Emits zero-token SHA-256-proof-backed `crew.verifiable-wins.v1` Wins & VVUs into `~/.config/crew/telemetry/wins.jsonl` (zero unverified inflation) plus read-only `.ai-audit/` VIBES ingestion; standalone HTML dashboards, graphs & CLI status/config bars live in **`CrewFlashMob`** (`crew-flashmob dashboard`, no Crew Desktop required) |
 
 ---
 

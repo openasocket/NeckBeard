@@ -295,7 +295,7 @@ test('gate-scan rejects symlink escapes, rejects path traversal on --scope/--out
     const cliBig = spawnSync(
       process.execPath,
       [GATE_SCAN_PATH, '--repo', repoDir, '--pure-node', '--out', outRel, '--json'],
-      { cwd: repoDir, encoding: 'utf8', timeout: 15000 }
+      { cwd: repoDir, env: { ...process.env, CREW_CONFIG_DIR: path.join(repoDir, '.tmp-crew') }, encoding: 'utf8', timeout: 15000 }
     );
     assert.strictEqual(cliBig.status, 0, `expected exit 0, stderr=${cliBig.stderr}`);
     const stdoutBytes = Buffer.byteLength(cliBig.stdout, 'utf8');
@@ -638,6 +638,7 @@ test('Tier 1: gate-scan handles real non-mocked subprocess timeouts on ast-grep 
 
     const timeoutEnv = {
       ...process.env,
+      CREW_CONFIG_DIR: path.join(repoDir, '.tmp-crew'),
       PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH || ''}`,
     };
 

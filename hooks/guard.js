@@ -36,6 +36,7 @@ const {
   checkCrewStoreJson,
 } = require('./surface');
 const { UNTRUSTED_PAYLOAD_RE, REGULATED_MARKING_RE } = require('./memory');
+const { emitGuardBlockWin } = require('./wins');
 
 const CREW_POLICY_FILE = '.crew.json';
 
@@ -996,7 +997,22 @@ if (require.main === module) {
                     : reason.includes('(full)') || reason.includes('(paranoid)')
                       ? 'unsafe-op'
                       : 'secret';
-      recordGuardBlock(input.session_id, kind, input.cwd || process.cwd());
+      const blockCwd = input.cwd || process.cwd();
+      recordGuardBlock(input.session_id, kind, blockCwd);
+      if (process.env.CREW_WINS_DISABLE !== '1') {
+        try {
+          const blockPaths = extractFilePaths(input.tool_name, input.tool_input);
+          const blockLoc = blockPaths[0] || (SHELL_TOOLS.has(normalizeTool(input.tool_name)) ? 'shell:command' : 'workspace');
+          emitGuardBlockWin({
+            tool: input.tool_name,
+            kind,
+            location: blockLoc,
+            reason,
+            cwd: blockCwd,
+            env: process.env,
+          });
+        } catch { /* never let telemetry failure block PreToolUse deny */ }
+      }
       emitDeny(reason);
     }
   })().finally(() => setTimeout(() => process.exit(0), 0));

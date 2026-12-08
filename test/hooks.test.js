@@ -39,6 +39,9 @@ function run(hook, input, env = {}) {
   if ((!env.HOME || env.HOME === process.env.HOME) && !('CREW_SOLO_PERSONA' in env)) {
     childEnv.CREW_SOLO_PERSONA = 'neckbeard';
   }
+  if (!('CREW_CONFIG_DIR' in env) && (!env.HOME || env.HOME === process.env.HOME)) {
+    childEnv.CREW_CONFIG_DIR = tmpState();
+  }
   Object.assign(childEnv, env);
   const r = spawnSync(process.execPath, [path.join(HOOKS, hook)], {
     input: JSON.stringify(input), encoding: 'utf8', timeout: 8000,
@@ -378,17 +381,10 @@ test('VIBES .ai-audit telemetry ingestion and local band summary', () => {
   assert.match(summary, /VIBES \(\.ai-audit\) : active/);
   assert.match(summary, /1 PreToolUse blocks/);
   assert.match(summary, /\+19 \/ -42 lines/);
+  assert.match(summary, /Verifiable Wins/);
+  assert.match(summary, /CrewFlashMob HQ\s+:\s+managed by CrewFlashMob/);
   const boardFile = path.join(cfgHome, 'neckbeard', 'telemetry', 'dashboard.html');
-  const metaFile = path.join(cfgHome, 'neckbeard', 'telemetry', 'workspaces-meta.json');
-  assert.ok(fs.existsSync(boardFile));
-  assert.ok(fs.existsSync(metaFile));
-  const boardHtml = fs.readFileSync(boardFile, 'utf8');
-  assert.ok(boardHtml.includes('Agent Compute vs. Wall-Clock Time'));
-  assert.ok(boardHtml.includes('Trust-Boundary Graph'));
-  assert.ok(boardHtml.includes('boundary-svg'));
-  assert.ok(boardHtml.includes('VIBES Protocol (.ai-audit/) Provenance'));
-  assert.ok(boardHtml.includes('vibes-svg'));
-  assert.ok(boardHtml.includes('itsavibe.ai'));
+  assert.strictEqual(fs.existsSync(boardFile), false, 'band-import.js must no longer build duplicate standalone dashboard.html');
 });
 
 test('per-boundary load envelopes, boundary-expansion drift detection, and risk: load-trigger expiry', () => {
@@ -444,34 +440,6 @@ function hasNativeTypeScriptImport(features) {
   return Boolean(f && f.typescript);
 }
 
-function extractInlineScriptFromDashboardTs(sourceText) {
-  const match = String(sourceText || '').match(/<script>([\s\S]*?)<\/script>/);
-  if (!match || !match[1]) {
-    throw new Error('dashboard.ts missing inline <script> block');
-  }
-  const raw = match[1];
-  if (/(?<!\\)(?:\\\\)*`/.test(raw)) {
-    throw new Error('dashboard.ts inline <script> contains an unescaped backtick inside template literal');
-  }
-  if (/(?<!\\)(?:\\\\)*\$\{/.test(raw)) {
-    throw new Error('dashboard.ts inline <script> contains an unescaped template interpolation');
-  }
-  const unescaped = raw.replace(/\\([\\`$nrtbfv0])/g, (_, ch) => {
-    switch (ch) {
-      case 'n': return '\n';
-      case 'r': return '\r';
-      case 't': return '\t';
-      case 'b': return '\b';
-      case 'f': return '\f';
-      case 'v': return '\v';
-      case '0': return '\0';
-      default: return ch;
-    }
-  });
-  new vm.Script(unescaped);
-  return unescaped;
-}
-
 test('Pi/Oh My Pi status-bar extension and OpenCode/Kilo Code plugin adapter', async () => {
   const piMod = await import('../pi-extension/index.js');
   assert.strictEqual(typeof piMod.default, 'function');
@@ -525,7 +493,7 @@ test('Pi/Oh My Pi status-bar extension and OpenCode/Kilo Code plugin adapter', a
   assert.strictEqual(claudeRow.detected, true);
   assert.match(installer.formatSyncReport(dryReport), /NeckBeard Multi-Harness Installer & Updater/);
 
-  // Verify Claude Code AbovePrompt TypeScript modules (analyzer.ts & dashboard.ts) across all supported Node versions
+  // Verify Crew HQ handoff shims for legacy band/dashboard modules across all supported Node versions
   const analyzerSrc = fs.readFileSync(path.join(HOOKS, 'band', 'analyzer.ts'), 'utf8');
   const dashboardSrc = fs.readFileSync(path.join(HOOKS, 'band', 'dashboard.ts'), 'utf8');
   assert.match(analyzerSrc, /^export function computeReusePercentage\(/m, 'analyzer.ts exports computeReusePercentage');
@@ -535,28 +503,23 @@ test('Pi/Oh My Pi status-bar extension and OpenCode/Kilo Code plugin adapter', a
     'analyzer.ts must have zero runtime imports'
   );
   assert.match(dashboardSrc, /^export function renderDashboardHtml\(/m, 'dashboard.ts exports renderDashboardHtml');
-  assert.ok(dashboardSrc.includes('NeckBeard Security &amp; Engineering Command Center'));
-  assert.ok(dashboardSrc.includes('VIBES Protocol (.ai-audit/)'));
-  const staticTsScript = extractInlineScriptFromDashboardTs(dashboardSrc);
+  assert.ok(dashboardSrc.includes('CrewFlashMob'));
+  assert.ok(dashboardSrc.includes('crew-flashmob dashboard'));
   if (hasNativeTypeScriptImport()) {
-    // Node 22.18+ / 23.6+ / 24+ natively strips TypeScript types; execute both modules and verify exact script parity.
     const analyzerMod = await import('../hooks/band/analyzer.ts');
     const dashboardMod = await import('../hooks/band/dashboard.ts');
     assert.strictEqual(typeof analyzerMod.computeReusePercentage, 'function');
     assert.strictEqual(typeof dashboardMod.renderDashboardHtml, 'function');
     const renderedHtml = dashboardMod.renderDashboardHtml([], {}, Date.now());
-    assert.ok(renderedHtml.includes('NeckBeard Security &amp; Engineering Command Center'));
-    assert.ok(renderedHtml.includes('VIBES Protocol (.ai-audit/)'));
-    const tsScriptMatch = renderedHtml.match(/<script>([\s\S]*?)<\/script>/);
-    assert.ok(tsScriptMatch && tsScriptMatch[1], 'dashboard.ts emits inline script');
-    assert.doesNotThrow(() => new vm.Script(tsScriptMatch[1]), 'dashboard.ts inline script is valid JavaScript');
-    assert.strictEqual(tsScriptMatch[1], staticTsScript, 'static dashboard.ts script extraction matches runtime renderDashboardHtml output');
+    assert.ok(renderedHtml.includes('CrewFlashMob'));
+    assert.ok(renderedHtml.includes('crew-flashmob dashboard'));
+    assert.strictEqual(/\.innerHTML\s*[+]?=/.test(renderedHtml), false);
   }
   const bandImportMod = require('../hooks/band-import');
-  const jsRenderedHtml = bandImportMod.generateCommandCenterHtml([], {}, Date.now());
-  const jsScriptMatch = jsRenderedHtml.match(/<script>([\s\S]*?)<\/script>/);
-  assert.ok(jsScriptMatch && jsScriptMatch[1], 'band-import.js emits inline script');
-  assert.doesNotThrow(() => new vm.Script(jsScriptMatch[1]), 'band-import.js inline script is valid JavaScript');
+  const jsRenderedHtml = bandImportMod.generateCommandCenterHtml();
+  assert.ok(jsRenderedHtml.includes('CrewFlashMob'));
+  assert.ok(jsRenderedHtml.includes('crew-flashmob dashboard'));
+  assert.strictEqual(bandImportMod.run(process.cwd(), { HOME: fakeHome, USERPROFILE: fakeHome, CREW_CONFIG_DIR: path.join(fakeHome, '.config', 'crew'), PATH: '' }).migratedTo, 'crew-flashmob');
 
   // Verify System Architecture & Inter-Module Data Flow quantification & sanitization in .neckbeard.json
   const surfaceMod = require('../hooks/surface');
@@ -1639,39 +1602,20 @@ test('TinFoil & dynamic DomainCraft peer store read-only integration, sanitizati
   }
 });
 
-test('band TypeScript verification supports Node 20 without native TS stripping and rejects broken inline scripts', () => {
+test('band TypeScript verification supports Node 20 without native TS stripping and confirms Crew HQ handoff shims', () => {
   assert.strictEqual(hasNativeTypeScriptImport(undefined), false);
   assert.strictEqual(hasNativeTypeScriptImport({}), false);
   assert.strictEqual(hasNativeTypeScriptImport({ typescript: false }), false);
   assert.strictEqual(hasNativeTypeScriptImport({ typescript: 'strip' }), true);
   assert.strictEqual(hasNativeTypeScriptImport({ typescript: 'transform' }), true);
 
-  // Valid template-literal inline script (with doubled \\n escape) compiles cleanly
-  const validSource = 'return `<html><script>var msg = \'line1\\\\nline2\';</script></html>`';
-  const extracted = extractInlineScriptFromDashboardTs(validSource);
-  assert.strictEqual(extracted, "var msg = 'line1\\nline2';");
-
-  // Hostile cases: unescaped backtick, single-backslash newline inside string, interpolation, bad JS syntax, missing script
-  assert.throws(
-    () => extractInlineScriptFromDashboardTs('return `<html><script>var x = `oops`;</script></html>`'),
-    /unescaped backtick/
-  );
-  assert.throws(
-    () => extractInlineScriptFromDashboardTs('return `<html><script>var x = ${evil};</script></html>`'),
-    /unescaped template interpolation/
-  );
-  assert.throws(
-    () => extractInlineScriptFromDashboardTs('return `<html><script>var msg = \'line1\\nline2\';</script></html>`'),
-    SyntaxError
-  );
-  assert.throws(
-    () => extractInlineScriptFromDashboardTs('return `<html><script>function broken( {</script></html>`'),
-    SyntaxError
-  );
-  assert.throws(
-    () => extractInlineScriptFromDashboardTs('return `<html><body>no script</body></html>`'),
-    /missing inline <script>/
-  );
+  const registerSrc = fs.readFileSync(path.join(HOOKS, 'band', 'register.tsx'), 'utf8');
+  const dashboardSrc = fs.readFileSync(path.join(HOOKS, 'band', 'dashboard.ts'), 'utf8');
+  assert.ok(registerSrc.includes('DEPRECATED / MIGRATED TO CREWFLASHMOB'));
+  assert.strictEqual(registerSrc.includes("component: 'AbovePrompt'"), false, 'register.tsx must not render competing AbovePrompt HUD');
+  assert.ok(dashboardSrc.includes('DEPRECATED / MIGRATED TO CREWFLASHMOB'));
+  assert.strictEqual(/<script/i.test(dashboardSrc), false, 'deprecated dashboard.ts shim should not embed inline scripts');
+  assert.strictEqual(/\.innerHTML\s*[+]?=/.test(dashboardSrc), false, 'dashboard.ts must not assign .innerHTML');
 });
 
 test('sanitizeBenchmarks fails closed on hostile inputs and preserves baselines across ensureFreshBoundaryMap', () => {

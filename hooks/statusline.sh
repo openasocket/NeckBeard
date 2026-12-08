@@ -1,28 +1,18 @@
 #!/usr/bin/env bash
-# NeckBeard terminal statusline widget for Claude Code.
-# Displays active intensity level and total PreToolUse guard blocks from local state.
-uid_val=$(id -u 2>/dev/null || echo u)
-nb_state="${NECKBEARD_STATE_DIR:-${TMPDIR:-/tmp}/neckbeard-$uid_val}"
-active_file="$nb_state/.neckbeard-active"
-guard_file="$nb_state/guard-stats.json"
+# DEPRECATED / MIGRATED TO CREWFLASHMOB:
+# NeckBeard's standalone Claude Code terminal statusline widget has been handed off
+# to CrewFlashMob (`crew-flashmob dashboard`), which works 100% standalone without
+# requiring NeckBeard or Crew Desktop.
+# Kept as a non-crashing shim so legacy ~/.claude/settings.json statusLine entries
+# exit cleanly with a concise migration hint instead of failing.
 
 lvl="${NECKBEARD_LEVEL:-full}"
-if [ -f "$active_file" ]; then
-  lvl=$(tr -d '[:space:]' < "$active_file")
-fi
-[ "$lvl" = "off" ] && exit 0
-
-blocks=""
-if [ -f "$guard_file" ]; then
-  cnt=$(sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p' "$guard_file" | head -n 1)
-  if [ -n "$cnt" ] && [ "$cnt" -gt 0 ] 2>/dev/null; then
-    blocks=" · ${cnt} blocked"
-  fi
+if [ "$lvl" = "off" ]; then
+  exit 0
 fi
 
-upper_lvl=$(printf '%s' "$lvl" | tr '[:lower:]' '[:upper:]')
-if [ "$lvl" = "paranoid" ]; then
-  printf '\033[38;5;214m● NECKBEARD [%s%s]\033[0m' "$upper_lvl" "$blocks"
+if command -v crew-flashmob >/dev/null 2>&1; then
+  printf '\033[38;5;42m● NECKBEARD -> CrewFlashMob (crew-flashmob dashboard)\033[0m'
 else
-  printf '\033[38;5;42m● NECKBEARD [%s%s]\033[0m' "$upper_lvl" "$blocks"
+  printf '\033[38;5;214m● NECKBEARD [status bar moved to CrewFlashMob]\033[0m'
 fi

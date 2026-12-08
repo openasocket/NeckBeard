@@ -34,6 +34,7 @@ const {
   readProjectConfig,
   resolveFileCap,
 } = require('../hooks/surface');
+const { emitBoundaryDriftWin } = require('../hooks/wins');
 
 const MAX_STDOUT_BYTES = 8192;
 const MAX_SCAN_FILES = MAX_FILES;
@@ -1675,6 +1676,7 @@ function runRiskDiff(argv, deps = {}) {
   const fullJson = JSON.stringify(fullPayload);
   const needsOverflowFile = Buffer.byteLength(fullJson, 'utf8') > stdoutLimit;
 
+  let writtenArtifactPath = null;
   if (artifact.explicit || needsOverflowFile) {
     writeAtomicNoFollow(
       artifact.resolved,
@@ -1684,6 +1686,25 @@ function runRiskDiff(argv, deps = {}) {
       artifact.insideRepo ? resolvedRepoRoot : null
     );
     fullPayload.fullReport = artifact.display;
+    writtenArtifactPath = artifact.resolved;
+  }
+
+  if (
+    opts.mode === 'boundary-diff' &&
+    Array.isArray(fullPayload.added) &&
+    fullPayload.added.length > 0 &&
+    env.CREW_WINS_DISABLE !== '1' &&
+    (deps.emitWins === true || deps.cli === true || Boolean(env.CREW_CONFIG_DIR))
+  ) {
+    try {
+      emitBoundaryDriftWin({
+        added: fullPayload.added,
+        cwd: resolvedRepoRoot,
+        env,
+        artifactPath: writtenArtifactPath,
+        diffPayload: fullPayload,
+      });
+    } catch { /* best-effort; fail-closed symlink rejection prevents unsafe writes */ }
   }
 
   return {
@@ -1694,7 +1715,7 @@ function runRiskDiff(argv, deps = {}) {
 
 function main(argv = process.argv.slice(2)) {
   try {
-    const result = runRiskDiff(argv);
+    const result = runRiskDiff(argv, { cli: true });
     if (typeof result.text === 'string') {
       process.stdout.write(result.text);
     } else {

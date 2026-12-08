@@ -4,8 +4,8 @@
 // Cross-platform (Windows, macOS, Linux) auto-discovery installer & updater for NeckBeard.
 // Finds all installed local AI coding agent harnesses compatible with NeckBeard (Claude Code,
 // Codex, GitHub Copilot CLI, Grok CLI, Antigravity CLI, Gemini CLI, Pi, Oh My Pi, OpenCode,
-// Kilo Code, Cursor), updates their plugins/caches to the current NeckBeard release, and rebuilds
-// the local NeckBeard Security & Engineering Command Center (~/.config/neckbeard/telemetry/dashboard.html).
+// Kilo Code, Cursor), updates their plugins/caches to the current NeckBeard release, registers
+// NeckBeard in the Crew Registry, and hands off dashboards and CLI status/config bars to CrewFlashMob.
 
 const fs = require('fs');
 const os = require('os');
@@ -1505,6 +1505,26 @@ function formatUsage() {
   ].join('\n');
 }
 
+function detectCrewFlashMob(env = process.env) {
+  const fmBin = findBinaryOnPath('crew-flashmob', env);
+  const crewDir = getCrewConfigDir(env);
+  const home = getHomeDir(env);
+  const hasFmRegistry = pathExistsOrSymlink(path.join(crewDir, 'registry', 'personas', 'crew-flashmob.json'));
+  const hasFmConfig = pathExistsOrSymlink(path.join(home, '.config', 'crew-flashmob'));
+  const crewFlashMobInstalled = Boolean(fmBin || hasFmRegistry || hasFmConfig);
+  const winsLogPath = path.join(crewDir, 'telemetry', 'wins.jsonl');
+  return {
+    managedBy: 'crew-flashmob',
+    crewFlashMobInstalled,
+    crewFlashMobBinary: fmBin || null,
+    command: 'crew-flashmob dashboard',
+    winsLogPath,
+    message: crewFlashMobInstalled
+      ? 'Managed by CrewFlashMob — run `crew-flashmob dashboard` for Crew HQ dashboards, graphs, and CLI status/config bars (no Crew Desktop required).'
+      : 'Dashboards, graphs, metrics, and CLI status/config bars now live in CrewFlashMob — install `crew-flashmob` and run `crew-flashmob dashboard` (standalone; no Crew Desktop required).',
+  };
+}
+
 function syncAllHarnesses(options = {}) {
   const env = options.env || process.env;
   const dryRun = Boolean(options.dryRun);
@@ -1593,14 +1613,10 @@ function syncAllHarnesses(options = {}) {
   const presence = registerPersonaPresence({ env, dryRun });
   const tooling = persistToolingConfig(toolingResolved, env, { dryRun });
 
-  let dashboardFile = '';
-  if (!dryRun && !options.skipDashboard) {
-    try {
-      const bandImport = require('../hooks/band-import');
-      const built = bandImport.run(ROOT, env);
-      dashboardFile = built.boardFile || '';
-    } catch {}
-  }
+  // Standalone dashboard, graphs, metrics & CLI status/config bars have been handed off to CrewFlashMob.
+  // Never rebuild a duplicate ~/.config/neckbeard/telemetry/dashboard.html or install competing bars.
+  const dashboardHandoff = detectCrewFlashMob(env);
+  const dashboardFile = '';
 
   return {
     version,
@@ -1610,6 +1626,7 @@ function syncAllHarnesses(options = {}) {
     antigravityMode,
     autoPull: pullResult,
     dashboardFile,
+    dashboardHandoff,
     presence,
     tooling,
     errors,
@@ -1647,8 +1664,8 @@ function formatSyncReport(report) {
   if (report.antigravityMode) {
     lines.push(`  Antigravity Mode  : ${report.antigravityMode}`);
   }
-  if (report.dashboardFile) {
-    lines.push(`  Command Center    : ${report.dashboardFile}`);
+  if (report.dashboardHandoff && report.dashboardHandoff.message) {
+    lines.push(`  CrewFlashMob HQ   : ${report.dashboardHandoff.message}`);
   }
   return lines.join('\n');
 }
@@ -1718,6 +1735,8 @@ module.exports = {
   applyAntigravityPluginMode,
   syncAntigravityGlobalRule,
   registerPersonaPresence,
+  detectCrewFlashMob,
+  detectCrewHq: detectCrewFlashMob,
   syncAllHarnesses,
   formatSyncReport,
 };

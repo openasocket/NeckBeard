@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 // NeckBeard Cross-Platform Safe Local CLI Tool Installer (macOS / Linux / Windows).
-// Explicit, user-invoked installer for all 12 NeckBeard domain tools across
-// bench, lint, rust, and profile categories.
+// Explicit, user-invoked installer for all 13 NeckBeard domain tools across
+// bench, lint, rust, profile, and graph categories.
 // NEVER invoked automatically by hooks, scripts/install-all.js, or engine checks.
 // Security invariants:
 //   - shell: false everywhere (strict argv arrays, zero remote shell pipe installers)
@@ -16,13 +16,24 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { filterWindowsPathext, assertSafeWindowsCmdArg } = require('../lib/fs-safe');
 const { getHomeDir } = require('../hooks/ensemble');
+const { FLASHMOB_OWNER, CREW_GRAPH_REPO_URL, readGraphOwner } = require('../hooks/tooling');
 
 const MAX_JSON_REPORT_BYTES = 8192;
 const MAX_PATH_ENTRIES = 128;
 const SG_VERIFY_TIMEOUT_MS = 3000;
 const SAFE_BINARY_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
-const VALID_CATEGORIES = Object.freeze(new Set(['bench', 'lint', 'rust', 'profile', 'all']));
+const VALID_CATEGORIES = Object.freeze(new Set(['bench', 'lint', 'rust', 'profile', 'graph', 'all']));
+
+const CREW_GRAPH_RELEASE_BASE_URL = `${CREW_GRAPH_REPO_URL}/releases/latest/download`;
+const CREW_GRAPH_RELEASE_ASSETS = Object.freeze({
+  'darwin-arm64': 'crew-graph-aarch64-apple-darwin.tar.gz',
+  'darwin-x64': 'crew-graph-x86_64-apple-darwin.tar.gz',
+  'linux-x64': 'crew-graph-x86_64-unknown-linux-gnu.tar.gz',
+  'linux-arm64': 'crew-graph-aarch64-unknown-linux-gnu.tar.gz',
+  'win32-x64': 'crew-graph-x86_64-pc-windows-msvc.zip',
+  checksums: 'SHA256SUMS.txt',
+});
 
 const SCRUBBED_ENV_KEYS = Object.freeze(new Set([
   'NODE_OPTIONS',
@@ -120,6 +131,12 @@ const TOOL_CATALOG = deepFreeze({
     category: 'profile',
     binaries: ['inferno-collapse-perf', 'inferno-flamegraph'],
     description: 'Rust FlameGraph stack-collapse and SVG generation subcommands',
+  },
+  'crew-graph': {
+    id: 'crew-graph',
+    category: 'graph',
+    binaries: ['crew-graph'],
+    description: 'Standalone pure-Rust 25-language code-graph builder (AGPL-3.0-only) producing .crew/graph.json',
   },
 });
 
@@ -337,6 +354,37 @@ const TOOL_INSTALL_RECIPES = deepFreeze({
     ],
     win32: [
       { manager: 'cargo', args: ['install', '--locked', 'inferno'], note: 'Installs inferno-collapse-perf and inferno-flamegraph into %USERPROFILE%\\.cargo\\bin.' },
+    ],
+  },
+  'crew-graph': {
+    homepage: CREW_GRAPH_REPO_URL,
+    releaseBaseUrl: CREW_GRAPH_RELEASE_BASE_URL,
+    releaseAssets: CREW_GRAPH_RELEASE_ASSETS,
+    manualNotes: {
+      darwin: `Download a SHA-256-verified binary + SHA256SUMS.txt from ${CREW_GRAPH_REPO_URL}/releases/latest or run \`cargo install --git ${CREW_GRAPH_REPO_URL}.git --locked crew-graph\`.`,
+      linux: `Download a SHA-256-verified binary + SHA256SUMS.txt from ${CREW_GRAPH_REPO_URL}/releases/latest or run \`cargo install --git ${CREW_GRAPH_REPO_URL}.git --locked crew-graph\`.`,
+      win32: `Download a SHA-256-verified binary + SHA256SUMS.txt from ${CREW_GRAPH_REPO_URL}/releases/latest or run \`cargo install --git ${CREW_GRAPH_REPO_URL}.git --locked crew-graph\`.`,
+    },
+    darwin: [
+      {
+        manager: 'cargo',
+        args: ['install', '--git', `${CREW_GRAPH_REPO_URL}.git`, '--locked', 'crew-graph'],
+        note: `Builds crew-graph (25 languages, zero C deps) into ~/.cargo/bin; prebuilt SHA-256-verified binaries are published at ${CREW_GRAPH_REPO_URL}/releases/latest.`,
+      },
+    ],
+    linux: [
+      {
+        manager: 'cargo',
+        args: ['install', '--git', `${CREW_GRAPH_REPO_URL}.git`, '--locked', 'crew-graph'],
+        note: `Builds crew-graph (25 languages, zero C deps) into ~/.cargo/bin; prebuilt SHA-256-verified binaries are published at ${CREW_GRAPH_REPO_URL}/releases/latest.`,
+      },
+    ],
+    win32: [
+      {
+        manager: 'cargo',
+        args: ['install', '--git', `${CREW_GRAPH_REPO_URL}.git`, '--locked', 'crew-graph'],
+        note: `Builds crew-graph (25 languages, zero C deps) into %USERPROFILE%\\.cargo\\bin; prebuilt SHA-256-verified binaries are published at ${CREW_GRAPH_REPO_URL}/releases/latest.`,
+      },
     ],
   },
 });
@@ -616,6 +664,9 @@ function buildInstallPlan(options = {}) {
   const isRoot = typeof options.isRoot === 'boolean'
     ? options.isRoot
     : (typeof process.getuid === 'function' ? process.getuid() === 0 : false);
+  const graphOwner = selectedIds.includes('crew-graph')
+    ? readGraphOwner({ env, crewConfigDir: options.crewConfigDir })
+    : { exists: false, owner: null, ownedByFlashmob: false };
 
   const items = selectedIds.map((id) => {
     const spec = TOOL_CATALOG[id];
@@ -627,6 +678,24 @@ function buildInstallPlan(options = {}) {
         verifySg: options.verifySg,
         spawnFn: options.spawnFn,
       });
+    if (id === 'crew-graph' && graphOwner.ownedByFlashmob) {
+      return {
+        id,
+        category: spec.category,
+        binaries: [...spec.binaries],
+        installed: Boolean(installedPath),
+        installedPath: installedPath || null,
+        managedBy: FLASHMOB_OWNER,
+        action: 'managed-by-crew-flashmob',
+        manager: null,
+        binary: null,
+        args: [],
+        command: 'crew-flashmob graph refresh',
+        note: 'Managed by crew-flashmob ($CREW_CONFIG_DIR/graph-owner.json); run `crew-flashmob graph refresh` or `crew-flashmob graph build`.',
+        homepage: CREW_GRAPH_REPO_URL,
+        suggestedManagers: [],
+      };
+    }
     const plan = resolveInstallCommand(id, { platform, managers, noSudo, isRoot });
     return {
       id,
@@ -651,9 +720,11 @@ function buildInstallPlan(options = {}) {
     platform,
     noSudo,
     managers: Object.keys(managers).sort(),
+    graphOwner: graphOwner.owner || null,
     totalSelected: items.length,
-    alreadyInstalled: items.filter((i) => i.installed).length,
+    alreadyInstalled: items.filter((i) => i.action === 'already-installed').length,
     toInstall: items.filter((i) => i.action === 'install').length,
+    deferredToOwner: items.filter((i) => i.action === 'managed-by-crew-flashmob').length,
     manualRequired: items.filter((i) => i.action === 'manual-required').length,
     items,
   };
@@ -728,6 +799,12 @@ function executeInstallPlan(plan, options = {}) {
 
   const results = [];
   for (const item of plan.items || []) {
+    if (item.action === 'managed-by-crew-flashmob') {
+      const rec = { ...item, status: 'deferred-to-crew-flashmob', ok: true };
+      results.push(rec);
+      if (onProgress) onProgress(rec);
+      continue;
+    }
     if (item.action === 'already-installed') {
       const rec = { ...item, status: 'skipped-installed', ok: true };
       results.push(rec);
@@ -798,6 +875,7 @@ function executeInstallPlan(plan, options = {}) {
       alreadyInstalled: plan.alreadyInstalled,
       installed: results.filter((r) => r.status === 'installed').length,
       wouldInstall: results.filter((r) => r.status === 'would-install').length,
+      deferredToOwner: results.filter((r) => r.status === 'deferred-to-crew-flashmob').length,
       failed: results.filter((r) => r.status === 'failed').length,
       manualRequired: results.filter((r) => r.status === 'manual-required').length,
     },
@@ -827,6 +905,7 @@ function formatJsonReport(report, options = {}) {
       status: r.status,
       ok: Boolean(r.ok),
       ...(r.manager ? { manager: r.manager } : {}),
+      ...(r.managedBy ? { managedBy: r.managedBy } : {}),
       ...(r.command && !r.installed ? { command: r.command } : {}),
       ...(r.error ? { error: String(r.error).slice(0, 120) } : {}),
     })),
@@ -970,9 +1049,9 @@ function printUsage() {
     '',
     'Options:',
     '  --check                         Check installed vs. missing status without mutating anything',
-    '  --list                          List all 12 cataloged tools with status and planned commands',
+    '  --list                          List all 13 cataloged tools with status and planned commands',
     '  --dry-run                       Preview exact install plan without executing subprocesses',
-    '  --category <csv>                Filter by category: bench,lint,rust,profile,all',
+    '  --category <csv>                Filter by category: bench,lint,rust,profile,graph,all',
     '  --tools <csv>                   Install/check specific tool IDs only (comma-separated)',
     '  --platform <darwin|linux|win32> Override OS target for --check/--dry-run inspection',
     '  --no-sudo                       Skip Linux root package managers (apt, dnf, pacman)',
@@ -980,11 +1059,12 @@ function printUsage() {
     '  --json                          Output compact deterministic JSON summary (<= 8 KiB)',
     '  -h, --help                      Show this help text',
     '',
-    'Supported tools (12):',
+    'Supported tools (13):',
     '  bench:   hyperfine, oha, k6',
     '  lint:    ast-grep, shellcheck, biome, ruff',
     '  rust:    cargo-mutants, cargo-audit, cargo-deny',
     '  profile: samply, inferno',
+    '  graph:   crew-graph (yields to crew-flashmob when $CREW_CONFIG_DIR/graph-owner.json claims ownership)',
     '',
     'Note: NeckBeard NEVER auto-installs tools from hooks, install-all.js, or engine checks.',
   ].join('\n'));
@@ -1029,7 +1109,9 @@ function main(argv = process.argv.slice(2)) {
     inheritStdio: !opts.json && !opts.dryRun,
     onProgress: (rec) => {
       if (opts.json) return;
-      if (rec.status === 'skipped-installed') {
+      if (rec.status === 'deferred-to-crew-flashmob') {
+        console.log(`  [owner]   ${rec.id.padEnd(14)} (${rec.category.padEnd(7)}) managed by crew-flashmob ($CREW_CONFIG_DIR/graph-owner.json)`);
+      } else if (rec.status === 'skipped-installed') {
         console.log(`  [ok]      ${rec.id.padEnd(14)} (${rec.category.padEnd(7)}) already installed at ${rec.installedPath}`);
       } else if (rec.status === 'would-install') {
         console.log(`  [plan]    ${rec.id.padEnd(14)} (${rec.category.padEnd(7)}) -> ${rec.command}`);
@@ -1073,6 +1155,8 @@ if (require.main === module) {
 module.exports = {
   TOOL_CATALOG,
   TOOL_INSTALL_RECIPES,
+  CREW_GRAPH_RELEASE_BASE_URL,
+  CREW_GRAPH_RELEASE_ASSETS,
   VALID_CATEGORIES,
   SCRUBBED_ENV_KEYS,
   PACKAGE_MANAGER_BINARIES,

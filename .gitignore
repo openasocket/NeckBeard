@@ -1,6 +1,8 @@
 .DS_Store
 .maestro/
 .sloptimize/
+/.crew/graph.json
+/.propellerhead-graph/
 /rustygraphify-out/
 node_modules/
 .ai-audit/

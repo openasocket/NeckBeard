@@ -37,7 +37,7 @@ Hide necessary complexity inside the module; keep the user experience and caller
 - **Autopilot (`INV-LLM-06`):** Worktrees only (`CREW_PORT_BASE`,`CREW_DB_PATH`,`CREW_TMP_DIR`); obey `[PROPELLERHEAD-SPEC]` `filesOutOfScope`.
 - **Review (`INV-LLM-07`):** Cross-family `neckbeard-reviewer`/`EdgeLord` (`>= 2` families); max 3 rounds.
 - **SlopTimize:** If `CREW_SLOPTIMIZE_MODE`!=`disabled`, `ST_DISABLED`!=1, `command -v st`: prefix `st`, lazy-load `sloptimize.md` (`$CREW_SLOPTIMIZE_PROMPT`/`executiveModel.sloptimizePromptPath`, `$CREW_CONFIG_DIR/registry.json`); else ordinary cmds.
-- **Graph nav:** Cross-file symbol/caller/dep only (skip 1-file/grep/non-code/unconfigured). Check `command -v st rustygraphify` + `test -f rustygraphify-out/graph.json` or `st graph stats`; lazy-load `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT`/`executiveModel.graphNavigationPromptPath`, `$CREW_CONFIG_DIR/registry.json`) if active, else skip cleanly.
+- **Graph nav:** Cross-file flows (skip 1-file/non-code/unconfigured). Check `command -v st crew-graph` + `test -f .crew/graph.json` or `st graph stats` (`--owner neckbeard --respect-owner` or `crew-flashmob graph refresh`); lazy-load `graph-navigation.md` (`$CREW_GRAPH_NAVIGATION_PROMPT`/`executiveModel.graphNavigationPromptPath`, `$CREW_CONFIG_DIR/registry.json`), else skip cleanly.
 
 ## Risk & levels
 

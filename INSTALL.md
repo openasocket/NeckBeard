@@ -31,7 +31,7 @@ Flags:
 - `node scripts/install-all.js --dry-run` — Inspect which agent harnesses are detected on your system without making changes.
 - `node scripts/install-all.js --keep-ponytail` — Keep `ponytail@ponytail` enabled alongside NeckBeard if both are installed.
 - `node scripts/install-all.js --sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token savings (defaults to `CREW_SLOPTIMIZE_MODE` or `auto`, persisted to `~/.config/neckbeard/config.json`).
-- `node scripts/install-all.js --graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure RustyGraphify graph navigation (defaults to `CREW_GRAPH_NAVIGATION_MODE` or `auto`, persisted to `~/.config/neckbeard/config.json`).
+- `node scripts/install-all.js --graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure CrewGraph (`crew-graph`) graph navigation (defaults to `CREW_GRAPH_NAVIGATION_MODE` or `auto`, persisted to `~/.config/neckbeard/config.json`).
 - `node scripts/install-all.js --json` — Emit machine-readable JSON output.
 - `node scripts/install-all.js -h` / `--help` — Show CLI usage and flag reference.
 
@@ -139,7 +139,7 @@ Copy `AGENTS.md` into the root of a project whose host does not load this plugin
 
 ## Optional Local CLI Tools, Engines & Offline Datasets
 
-`scripts/install-all.js` syncs `engine/` to every supported harness but **never** auto-installs third-party CLI binaries. To inspect or install optional local tools (`bench`: `hyperfine`, `oha`, `k6`; `lint`: `ast-grep`, `shellcheck`, `biome`, `ruff`; `rust`: `cargo-mutants`, `cargo-audit`, `cargo-deny`; `profile`: `samply`, `inferno`), run [`scripts/install-tools.js`](scripts/install-tools.js) explicitly:
+`scripts/install-all.js` syncs `engine/` to every supported harness but **never** auto-installs third-party CLI binaries. To inspect or install optional local tools (`bench`: `hyperfine`, `oha`, `k6`; `lint`: `ast-grep`, `shellcheck`, `biome`, `ruff`; `rust`: `cargo-mutants`, `cargo-audit`, `cargo-deny`; `profile`: `samply`, `inferno`; `graph`: `crew-graph`, which automatically yields to `crew-flashmob` when `$CREW_CONFIG_DIR/graph-owner.json` claims ownership), run [`scripts/install-tools.js`](scripts/install-tools.js) explicitly:
 
 ```bash
 # Check installed vs. missing tools without mutating anything (alias: npm run check:tools)
@@ -194,7 +194,7 @@ No configuration file is required. Optional environment variables and user confi
 | `CREW_SLOPTIMIZE_MODE` | `auto` | Tri-state SlopTimize (`st`) policy (`auto`, `enabled`, `disabled`); inherited by `scripts/install-all.js` and standalone hooks. |
 | `CREW_SLOPTIMIZE_PROMPT` | unset | Optional absolute path to a `.md` SlopTimize prompt guide for lazy-loading when `st` is active. |
 | `ST_DISABLED=1` | unset | Forces clean SlopTimize opt-out (ordinary shell commands, zero `st` prefixing). |
-| `CREW_GRAPH_NAVIGATION_MODE` | `auto` | Tri-state RustyGraphify graph-navigation policy (`auto`, `enabled`, `disabled`); inherited by `scripts/install-all.js` and standalone hooks. |
+| `CREW_GRAPH_NAVIGATION_MODE` | `auto` | Tri-state CrewGraph (`crew-graph`, with read-only legacy fallback) graph-navigation policy (`auto`, `enabled`, `disabled`); inherited by `scripts/install-all.js` and standalone hooks. |
 | `CREW_GRAPH_NAVIGATION_PROMPT` | unset | Optional absolute path to a `.md` graph-navigation prompt guide for lazy-loading when active. |
 | `CREW_GIT_TRAILERS=0` | enabled | Agent-ruleset convention in `AGENTS.md` / `skills/neckbeard/SKILL.md` (not read by Node hooks); disables appending the `Crew: NeckBeard ...` trailer on git commits created with NeckBeard. |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Overrides the Claude Code config/plugins root synced by `scripts/install-all.js` and scanned by `hooks/ensemble.js`. |

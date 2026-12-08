@@ -76,14 +76,14 @@ NeckBeard/
 │   ├── rerun-plan.js                  # Prior-audit mitigation coverage scorer (/neckbeard-rerun)
 │   ├── session-start.js               # Token-budgeted SessionStart context (<= 1100t solo empty; 0B in standby)
 │   ├── subagent-start.js              # Scoped SubagentStart context propagation
-│   ├── tooling.js                     # Tri-state SlopTimize (st) & RustyGraphify runtime policy
+│   ├── tooling.js                     # Tri-state SlopTimize (st) & CrewGraph (crew-graph) runtime policy + ownership handoff
 │   ├── vibes.js                       # Read-only .ai-audit/ VIBES 5-pillar reader
 │   ├── wins.js                        # Zero-token symlink-safe crew.verifiable-wins.v1 Wins & VVU emitter (for CrewFlashMob HQ)
 │   ├── band-import.js                 # Local telemetry summary & CrewFlashMob (`crew-flashmob dashboard`) handoff shim
 │   └── band/                          # Deprecated Claude Code HUD/dashboard handoff shims (migrated to CrewFlashMob)
 ├── scripts/
 │   ├── install-all.js                 # 9-harness installer + atomic §4.5 drop-in presence registration (syncs engine/, never auto-installs CLIs)
-│   ├── install-tools.js               # Opt-in macOS/Linux/Windows safe CLI installer (12 tools across bench/lint/rust/profile, <= 8 KiB JSON)
+│   ├── install-tools.js               # Opt-in macOS/Linux/Windows safe CLI installer (13 tools across bench/lint/rust/profile/graph, <= 8 KiB JSON)
 │   ├── antigravity-mode.js            # Reversible Antigravity 1x skills vs 4x agents mode & ~/.gemini/GEMINI.md rule sync
 │   ├── codex-config.js                # Codex TOML config migration helper
 │   └── cursor-sync.js                 # Cursor plugin, staged skill swap, agents, rules & hooks.json sync
@@ -105,7 +105,7 @@ NeckBeard/
     ├── rerun-plan.test.js             # Prior-audit mitigation scoring & receipt tests
     ├── risk-diff.test.js              # Debt marker classification, boundary-diff & INV-LLM-06 filesOutOfScope tests
     ├── sarif-osv.test.js              # SARIF v2.1.0 bridge, SHA-256 dataset verification & offline KEV/EPSS CVE tests
-    └── tooling.test.js                # SlopTimize & RustyGraphify tri-state policy tests
+    └── tooling.test.js                # SlopTimize, CrewGraph & ownership handoff tri-state policy tests
 ```
 
 ---
@@ -129,7 +129,7 @@ At **both `full` and `paranoid`** levels (`EL-04` parity; off at `lite`/`off` or
 ### 3.3 Standalone Standby, Antigravity 1× Mode, Tooling Policy & Safe I/O
 - **Standalone Silent Standby (`hooks/activation.js`):** Emits `0` bytes at `SessionStart` and on ordinary prompts with zero guard interference until explicitly activated via `/neckbeard <prompt>` (one-shot), `/neckbeard on|lite|full|paranoid`, `/crew on`, or env opt-in (`NECKBEARD_LEVEL`, `NECKBEARD_AUTO_ACTIVATE=1`, `CREW_ENABLED=1`, `CREW_EAGER_LOAD=1`, `CREW_ACTIVE_PERSONA`/`CREW_SOLO_PERSONA`).
 - **Antigravity 1× Skills Mode (`scripts/antigravity-mode.js`):** Defaults to `skills` (1× quota) mode on Antigravity CLI by renaming installed `agents/` to `agents.disabled/`, stripping `"agents"` from installed `plugin.json` and `.cursor-plugin/plugin.json`, and maintaining a reversible fenced rule block in `~/.gemini/GEMINI.md` (reversible via `--antigravity-mode=agents`, `--antigravity-agents`, or `CREW_ANTIGRAVITY_MODE=agents`).
-- **Tri-State Tooling Policy (`hooks/tooling.js`):** Pure `< 1 ms` filesystem/`PATH` resolution (`auto | enabled | disabled`) for SlopTimize (`st`) and RustyGraphify graph navigation, respecting env overrides, persisted `~/.config/neckbeard/config.json`, and `$CREW_CONFIG_DIR/registry.json` fail-closed.
+- **Tri-State Tooling Policy & Graph Ownership (`hooks/tooling.js`):** Pure `< 1 ms` filesystem/`PATH` resolution (`auto | enabled | disabled`) for SlopTimize (`st`) and standalone CrewGraph (`crew-graph`, reading `.crew/graph.json` -> `.propellerhead-graph/graph.json` -> `rustygraphify-out/graph.json` read-only legacy fallback, building solo via `--owner neckbeard --respect-owner` and yielding writes to `crew-flashmob graph refresh` when `$CREW_CONFIG_DIR/graph-owner.json` has `owner: "crew-flashmob"`), respecting env overrides, persisted `~/.config/neckbeard/config.json`, and `$CREW_CONFIG_DIR/registry.json` fail-closed.
 - **Fail-Closed Filesystem & Process I/O (`lib/fs-safe.js`):** All installer, config, and state writes reject target and ancestor symlinks (`assertNotSymlinkIfExists`, `assertNoAncestorSymlinks`, `assertNoSymlinksInTree`), bound file reads (`readRegularFileBounded`, `readJsonObjectBounded`), use atomic no-follow writes (`writeAtomicNoFollow`, `appendNoFollow`), stage directory swaps with rollback (`copyTreeSafe`), and validate Windows `PATHEXT` and `cmd.exe` arguments.
 
 ### 3.4 Unified `$CREW_CONFIG_DIR` 3-Tier Memory (`hooks/memory.js`)
@@ -148,7 +148,7 @@ At **both `full` and `paranoid`** levels (`EL-04` parity; off at `lite`/`off` or
 
 ### 3.6 On-Demand Local Engines, Offline Datasets & Standby Context-Cost Guardrails
 - **Six Deterministic Engines (`engine/*.js`):** `perf-bench.js` (`hyperfine`/`oha`/`k6`, sanitized `.neckbeard.json` `benchmarks` baselines, `.local/` raw profiles, loopback default + enclave refusal), `risk-diff.js` (`--debt` classifier + `--boundary-diff` & `INV-LLM-06` `filesOutOfScope` gate), `sarif-osv.js` (zero-network TinFoil SARIF v2.1.0 bridge + offline SHA-256-verified `$CREW_CONFIG_DIR/datasets/{osv-rustsec,cisa-kev-epss}` checker), `foundry-bridge.js` (6-tool static allowlist `ast-grep`/`sg`, `hyperfine`, `oha`, `shellcheck`, `gitleaks`, `semgrep` + direct `PATH` fallback), `gate-scan.js` (structural `Safe`/`Fast@Load` & `--variant` scanner with pure-Node fallback), and `mcp-adapter.js` (4 read-only templates, `INV-16` env-var-only auth, `<untrusted_external_human_data>` fencer, enclave hard-block, and safe headless Chrome/CDP argv builder with `--use-mock-keychain` and `--password-store=basic`).
-- **Opt-In Local CLI Installer (`scripts/install-tools.js`):** Explicit user-run installer (`--check`, `--list`, `--dry-run`, `--category`, `--tools`, `--platform`, `--no-sudo`, `--json`) for 12 optional tools across macOS/Linux/Windows. Never invoked automatically by hooks, `scripts/install-all.js`, or engines.
+- **Opt-In Local CLI Installer (`scripts/install-tools.js`):** Explicit user-run installer (`--check`, `--list`, `--dry-run`, `--category`, `--tools`, `--platform`, `--no-sudo`, `--json`) for 13 optional tools across macOS/Linux/Windows (including `graph: crew-graph` from `openasocket/crew-graph`, which defers cleanly to `crew-flashmob` when `$CREW_CONFIG_DIR/graph-owner.json` claims ownership). Never invoked automatically by hooks, `scripts/install-all.js`, or engines.
 - **Standby Context-Cost & Execution Hygiene (`test/context-budget.test.js`):** Every `skills/*/SKILL.md` keeps a single-line `description <= 140` UTF-8 bytes, `disable-model-invocation: true`, and sibling `agents/openai.yaml` (`policy.allow_implicit_invocation: false`); every file in `skills/`, `agents/`, `rules/`, and `AGENTS.md` stays `<= 24 KiB` with zero embedded `> 4 KiB` dataset blobs; standby hooks emit `0` bytes; every engine and `scripts/install-tools.js` caps stdout at `<= 8 KiB` compact JSON, uses `shell: false`, scrubbed child env, zero `curl | sh`/`wget | sh`, and zero hardcoded local paths. Full reference: [`docs/local-tooling-and-engines.md`](docs/local-tooling-and-engines.md).
 
 ---

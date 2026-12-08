@@ -117,7 +117,7 @@ NeckBeard ships six zero-dependency local engines under `engine/` plus an opt-in
 | `node engine/foundry-bridge.js --doctor \| --tool <name>` | `npm run tools:doctor` | Crew Foundry static allowlist (`ast-grep`/`sg`, `hyperfine`, `oha`, `shellcheck`, `gitleaks`, `semgrep`) + direct `PATH` fallback and doctor probe. |
 | `node engine/gate-scan.js [--scope <path>] [--variant <pattern>]` | `npm run gate:scan` | Structural `Safe` / `Fast@Load` scanner and exhaustive repo-wide `--variant` search (`ast-grep`/`shellcheck` or bounded pure-Node fallback). |
 | `node engine/mcp-adapter.js --list-templates \| --validate \| --fence \| --cdp-args` | — | Optional read-only MCP templates (`github`, `linear`, `sentry`, `prometheus`), `INV-16` env-var-only validator, `<untrusted_external_human_data>` fencer, enclave hard-block, and safe headless Chrome/CDP argv helper. |
-| `node scripts/install-tools.js --check \| --dry-run \| --category <csv>` | `npm run check:tools` / `npm run install:tools` | Opt-in macOS/Linux/Windows installer for 12 optional CLI tools (`bench`, `lint`, `rust`, `profile`) with `--no-sudo` support. |
+| `node scripts/install-tools.js --check \| --dry-run \| --category <csv>` | `npm run check:tools` / `npm run install:tools` | Opt-in macOS/Linux/Windows installer for 13 optional CLI tools (`bench`, `lint`, `rust`, `profile`, `graph`) with `--no-sudo` support and `crew-flashmob` graph ownership deferral. |
 
 Full engine flags, schemas, offline dataset layout, and standby context-cost budgets: **[`docs/local-tooling-and-engines.md`](docs/local-tooling-and-engines.md)**.
 
@@ -197,7 +197,7 @@ Installer flags:
 - `--pull` / `--no-pull` — `--pull` is opt-in (default off); fast-forwards `main` from `origin` only when the working tree is clean.
 - `--antigravity-mode=<skills|agents>` / `--antigravity-skills` / `--antigravity-agents` — Toggle Antigravity 1× `skills` mode (default) vs. 4× custom `agents` mode.
 - `--sloptimize[=auto|enabled|disabled]` / `--no-sloptimize` — Configure SlopTimize (`st`) token savings.
-- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure RustyGraphify graph navigation.
+- `--graph-nav[=auto|enabled|disabled]` / `--no-graph-nav` — Configure CrewGraph (`crew-graph`) graph navigation.
 - `--keep-ponytail` — Keep legacy `ponytail@ponytail` enabled alongside NeckBeard.
 - `--json` — Emit machine-readable JSON output.
 

@@ -90,7 +90,7 @@ const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/~^@:-]{1,128}$/;
 // Source file extensions scanned by --debt (excludes markdown/json/lockfiles/binaries).
 const DEBT_SRC_RE = /\.(?:py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|kts|php|cs|swift|sh|bash|zsh|c|h|cc|cpp|cxx|hpp|sql|lua|ex|exs|scala|tf|hcl|svelte|vue|astro)$/i;
 // Vendored, generated, build, doc, and test/fixture paths skipped by --debt.
-const DEBT_SKIP_RE = /(^|\/)(?:node_modules|vendor|third_party|dist|build|out|target|coverage|\.next|\.nuxt|\.venv|venv|__pycache__|\.git|\.local|\.ai-audit|\.crew|\.claude|\.worktrees|\.maestro|rustygraphify-out|Auto Run Docs|Plans|docs|benches|fuzz|tests?|__tests__|spec|fixtures|migrations)(\/|$)|\.(?:test|spec|min|bundle|chunk|d)\.[a-z]+$|_(?:test|spec)\.(?:rs|go|py|ts|js)$|(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum|uv\.lock)$/i;
+const DEBT_SKIP_RE = /(^|\/)(?:node_modules|vendor|third_party|dist|build|out|target|coverage|\.next|\.nuxt|\.venv|venv|__pycache__|\.git|\.local|\.ai-audit|\.crew|\.claude|\.worktrees|\.maestro|\.propellerhead-graph|rustygraphify-out|Auto Run Docs|Plans|docs|benches|fuzz|tests?|__tests__|spec|fixtures|migrations)(\/|$)|\.(?:test|spec|min|bundle|chunk|d)\.[a-z]+$|_(?:test|spec)\.(?:rs|go|py|ts|js)$|(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum|uv\.lock)$/i;
 const SAFE_REL_PATH_RE = /^[\w.@+\/-]+$/;
 
 // Deterministic illegal-deferral detectors: `risk:` may only defer a cache or a queue,

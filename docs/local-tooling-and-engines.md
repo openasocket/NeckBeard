@@ -159,7 +159,7 @@ node engine/mcp-adapter.js --cdp-args --json
 
 NeckBeard **never** auto-installs third-party binaries from hooks, `scripts/install-all.js`, or engine invocations. [`scripts/install-tools.js`](../scripts/install-tools.js) is an explicit, user-run CLI installer supporting macOS (`darwin`), Linux (`linux`), and Windows (`win32`) with zero `shell: true`, zero `curl | sh` / `wget | sh`, scrubbed child env, Windows `.cmd`/`.bat` argument validation, and `<= 8 KiB` JSON output.
 
-### Cataloged Tools (`12` Total)
+### Cataloged Tools (`13` Total)
 
 | Category | Tools | Primary Use in NeckBeard |
 |---|---|---|
@@ -167,6 +167,7 @@ NeckBeard **never** auto-installs third-party binaries from hooks, `scripts/inst
 | `lint` | `ast-grep` (`sg`), `shellcheck`, `biome`, `ruff` | `engine/gate-scan.js` & `engine/foundry-bridge.js` structural linting and variant search |
 | `rust` | `cargo-mutants`, `cargo-audit`, `cargo-deny` | Rust mutation testing, RustSec audit, and dependency policy checks |
 | `profile` | `samply`, `inferno` (`inferno-collapse-perf`, `inferno-flamegraph`) | Local CPU sampling and FlameGraph profiling (artifacts stored in `.local/`) |
+| `graph` | `crew-graph` | Standalone 25-language code dependency graph (`.crew/graph.json` via `openasocket/crew-graph`; yields to `crew-flashmob` when `$CREW_CONFIG_DIR/graph-owner.json` claims ownership) |
 
 ### Common Commands & Flags
 
@@ -174,10 +175,10 @@ NeckBeard **never** auto-installs third-party binaries from hooks, `scripts/inst
 # Check installed vs. missing tools without mutating anything (also: npm run check:tools)
 node scripts/install-tools.js --check --json
 
-# Preview exact package-manager argv commands for all 12 tools without executing
+# Preview exact package-manager argv commands for all 13 tools without executing
 node scripts/install-tools.js --dry-run --category all --json
 
-# Install selected categories interactively (bench,lint,rust,profile,all)
+# Install selected categories interactively (bench,lint,rust,profile,graph,all)
 node scripts/install-tools.js --category bench,lint
 
 # Linux user-space only: skip apt/dnf/pacman root package managers
@@ -187,7 +188,7 @@ node scripts/install-tools.js --category lint,rust --no-sudo --dry-run --json
 node scripts/install-tools.js --dry-run --platform linux --no-sudo --category all --json
 ```
 
-Flags: `--check`, `--list`, `--dry-run`, `--category <bench,lint,rust,profile,all>`, `--tools <csv>`, `--platform <darwin|linux|win32>`, `--no-sudo`, `--fail-fast`, `--json`, `-h`/`--help`. Unknown flags, categories, platforms, or tool IDs fail closed with exit code `2`.
+Flags: `--check`, `--list`, `--dry-run`, `--category <bench,lint,rust,profile,graph,all>`, `--tools <csv>`, `--platform <darwin|linux|win32>`, `--no-sudo`, `--fail-fast`, `--json`, `-h`/`--help`. Unknown flags, categories, platforms, or tool IDs fail closed with exit code `2`.
 
 ---
 

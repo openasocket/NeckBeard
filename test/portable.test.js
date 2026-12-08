@@ -536,9 +536,11 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
 
   // (a) Standalone instructions include the compact (<= 4 lines each) validate-environment-first lazy-load contracts
   const requiredGraphTokens = [
-    'command -v st rustygraphify',
-    'test -f rustygraphify-out/graph.json',
+    'command -v st crew-graph',
+    'test -f .crew/graph.json',
     'st graph stats',
+    '--owner neckbeard --respect-owner',
+    'crew-flashmob graph refresh',
     'graph-navigation.md',
     '$CREW_GRAPH_NAVIGATION_PROMPT',
     'executiveModel.graphNavigationPromptPath',
@@ -642,17 +644,20 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
     const text = fs.readFileSync(abs, 'utf8');
     assert.ok(!concreteUserPathRe.test(text), `${rel} must not contain hardcoded local user paths`);
     assert.ok(!text.includes('dev-' + 'shit'), `${rel} must not contain local workspace paths`);
+    assert.ok(!/github\.com\/openasocket\/rustygraphify/i.test(text), `${rel} must not reference private openasocket/rustygraphify URL`);
   }
 
   // (c) .gitignore protects local tool/scratch artifacts
   const gitignoreLines = readText('.gitignore')
     .split(/\r?\n/)
     .map((l) => l.trim());
+  assert.ok(gitignoreLines.includes('/.crew/graph.json'), '.gitignore must include /.crew/graph.json');
+  assert.ok(gitignoreLines.includes('/.propellerhead-graph/'), '.gitignore must include /.propellerhead-graph/');
   assert.ok(gitignoreLines.includes('/rustygraphify-out/'), '.gitignore must include /rustygraphify-out/');
   assert.ok(gitignoreLines.includes('.crew/flashmob/'), '.gitignore must include .crew/flashmob/');
   assert.ok(gitignoreLines.includes('/CLAUDE.md'), '.gitignore must include /CLAUDE.md');
 
-  for (const samplePath of ['rustygraphify-out/graph.json', '.crew/flashmob/run.json', 'CLAUDE.md']) {
+  for (const samplePath of ['.crew/graph.json', '.propellerhead-graph/graph.json', 'rustygraphify-out/graph.json', '.crew/flashmob/run.json', 'CLAUDE.md']) {
     const ignored = execFileSync('git', ['check-ignore', '--no-index', samplePath], {
       cwd: ROOT,
       encoding: 'utf8',
@@ -951,6 +956,7 @@ test('package.json files allowlist and .github/workflows/ci.yml hygiene', () => 
     'test',
     '.neckbeard.json',
     '.crew',
+    '.crew/graph.json',
     '.crew/flashmob',
     'CLAUDE.md',
     '.github',
@@ -958,6 +964,7 @@ test('package.json files allowlist and .github/workflows/ci.yml hygiene', () => 
     '.iconset',
     '.maestro',
     '.DS_Store',
+    '.propellerhead-graph',
     'rustygraphify-out',
   ]);
   const excludedPrefixes = [
@@ -966,6 +973,7 @@ test('package.json files allowlist and .github/workflows/ci.yml hygiene', () => 
     '.github/workflows/',
     '.iconset/',
     '.maestro/',
+    '.propellerhead-graph/',
     'rustygraphify-out/',
   ];
   for (const entry of normalizedFiles) {

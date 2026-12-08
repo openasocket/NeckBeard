@@ -10,6 +10,8 @@ const INSTALL_TOOLS_PATH = path.join(__dirname, '..', 'scripts', 'install-tools.
 const {
   TOOL_CATALOG,
   TOOL_INSTALL_RECIPES,
+  CREW_GRAPH_RELEASE_BASE_URL,
+  CREW_GRAPH_RELEASE_ASSETS,
   VALID_CATEGORIES,
   SCRUBBED_ENV_KEYS,
   PACKAGE_MANAGER_BINARIES,
@@ -40,6 +42,7 @@ const EXPECTED_TOOL_IDS = [
   'cargo-deny',
   'samply',
   'inferno',
+  'crew-graph',
 ];
 
 const DANGEROUS_ENV_VARS = [
@@ -111,6 +114,7 @@ test('--check, --list, and --dry-run --category all produce <= 8 KiB valid JSON 
           PATH: fakeBin,
           HOME: fakeHome,
           USERPROFILE: fakeHome,
+          CREW_CONFIG_DIR: path.join(tmpRoot, 'crew-solo'),
           PATHEXT: '.EXE;.CMD;.BAT',
         });
 
@@ -158,6 +162,7 @@ test('--check, --list, and --dry-run --category all produce <= 8 KiB valid JSON 
     let spawnCount = 0;
     const plan = buildInstallPlan({
       platform: 'darwin',
+      env: { HOME: fakeHome, CREW_CONFIG_DIR: path.join(tmpRoot, 'crew-solo') },
       managers: { brew: '/opt/homebrew/bin/brew', cargo: '/usr/local/bin/cargo' },
       skipDetectInstalled: true,
       includeDefaultDirs: false,
@@ -213,6 +218,8 @@ test('formatJsonReport enforces <= 8 KiB deterministic cap even on oversized syn
 });
 
 test('--no-sudo skips needsRoot Linux managers (apt, dnf, pacman) and chooses user-space managers or manual-required', () => {
+  const isoRoot = makeTmpDir('nb-nosudo-env-');
+  const soloEnv = { HOME: isoRoot, CREW_CONFIG_DIR: path.join(isoRoot, 'crew-solo') };
   const rootOnlyManagers = {
     apt: '/usr/bin/apt-get',
     dnf: '/usr/bin/dnf',
@@ -220,10 +227,12 @@ test('--no-sudo skips needsRoot Linux managers (apt, dnf, pacman) and chooses us
     sudo: '/usr/bin/sudo',
   };
 
-  // Case 1: Only root managers available -> --no-sudo forces manual-required for all 12 tools (even if isRoot).
+  try {
+  // Case 1: Only root managers available -> --no-sudo forces manual-required for all 13 tools (even if isRoot).
   for (const isRoot of [false, true]) {
     const plan = buildInstallPlan({
       platform: 'linux',
+      env: soloEnv,
       managers: rootOnlyManagers,
       noSudo: true,
       isRoot,
@@ -244,6 +253,7 @@ test('--no-sudo skips needsRoot Linux managers (apt, dnf, pacman) and chooses us
   // Case 2: Root managers + cargo + uv (no brew) -> cargo/uv tools install in user-space; k6/shellcheck/biome report manual-required.
   const partialUserspacePlan = buildInstallPlan({
     platform: 'linux',
+    env: soloEnv,
     managers: {
       ...rootOnlyManagers,
       cargo: '/home/ci/.cargo/bin/cargo',
@@ -255,7 +265,7 @@ test('--no-sudo skips needsRoot Linux managers (apt, dnf, pacman) and chooses us
     includeDefaultDirs: false,
   });
   const byId = Object.fromEntries(partialUserspacePlan.items.map((i) => [i.id, i]));
-  for (const cargoTool of ['hyperfine', 'oha', 'ast-grep', 'cargo-mutants', 'cargo-audit', 'cargo-deny', 'samply', 'inferno']) {
+  for (const cargoTool of ['hyperfine', 'oha', 'ast-grep', 'cargo-mutants', 'cargo-audit', 'cargo-deny', 'samply', 'inferno', 'crew-graph']) {
     assert.strictEqual(byId[cargoTool].action, 'install');
     assert.strictEqual(byId[cargoTool].manager, 'cargo');
   }
@@ -280,6 +290,7 @@ test('--no-sudo skips needsRoot Linux managers (apt, dnf, pacman) and chooses us
   // Case 4: Root managers + brew -> k6, shellcheck, biome pick brew in user-space.
   const brewPlan = buildInstallPlan({
     platform: 'linux',
+    env: soloEnv,
     managers: { ...rootOnlyManagers, brew: '/home/linuxbrew/.linuxbrew/bin/brew' },
     noSudo: true,
     isRoot: false,
@@ -323,6 +334,7 @@ test('--no-sudo skips needsRoot Linux managers (apt, dnf, pacman) and chooses us
     const res = runCli(['--dry-run', '--category', 'all', '--platform', 'linux', '--no-sudo', '--json'], {
       PATH: fakeBin,
       HOME: fakeHome,
+      CREW_CONFIG_DIR: path.join(tmpRoot, 'crew-solo'),
     });
     assert.strictEqual(res.status, 0, `stderr=${res.stderr}`);
     const parsed = JSON.parse(res.stdout);
@@ -346,6 +358,9 @@ test('--no-sudo skips needsRoot Linux managers (apt, dnf, pacman) and chooses us
     assert.strictEqual(fs.existsSync(markerFile), false);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+  } finally {
+    fs.rmSync(isoRoot, { recursive: true, force: true });
   }
 });
 
@@ -403,7 +418,8 @@ test('unknown --category, --tools, --platform, unknown flags, and missing flag v
   assert.deepStrictEqual(selectTargetTools({ categories: ['lint'] }), ['ast-grep', 'shellcheck', 'biome', 'ruff']);
   assert.deepStrictEqual(selectTargetTools({ categories: ['rust'] }), ['cargo-mutants', 'cargo-audit', 'cargo-deny']);
   assert.deepStrictEqual(selectTargetTools({ categories: ['profile'] }), ['samply', 'inferno']);
-  assert.strictEqual(selectTargetTools({ categories: ['all'] }).length, 12);
+  assert.deepStrictEqual(selectTargetTools({ categories: ['graph'] }), ['crew-graph']);
+  assert.strictEqual(selectTargetTools({ categories: ['all'] }).length, 13);
   assert.deepStrictEqual(
     selectTargetTools({ tools: ['hyperfine', 'ruff'], categories: ['lint'] }),
     ['ruff']
@@ -511,10 +527,10 @@ test('static security check on scripts/install-tools.js and full cross-platform 
   );
   assert.match(src, /shell\s*:\s*false/, 'scripts/install-tools.js must explicitly pass shell: false');
 
-  // Validate TOOL_CATALOG completeness (12 tools, 4 categories)
+  // Validate TOOL_CATALOG completeness (13 tools, 5 categories)
   const catalogIds = Object.keys(TOOL_CATALOG);
   assert.deepStrictEqual([...catalogIds].sort(), [...EXPECTED_TOOL_IDS].sort());
-  for (const cat of ['bench', 'lint', 'rust', 'profile', 'all']) {
+  for (const cat of ['bench', 'lint', 'rust', 'profile', 'graph', 'all']) {
     assert.ok(VALID_CATEGORIES.has(cat), `Missing valid category: ${cat}`);
   }
 
@@ -701,6 +717,100 @@ test('hostile Windows .cmd/.bat metacharacter args, control chars, and path trav
     );
     assert.deepStrictEqual(Object.keys(detected).sort(), ['cargo', 'uv']);
     assert.strictEqual(fs.existsSync(marker), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Option A crew-graph solo install recipe and CrewFlashMob graph-owner.json deferral', () => {
+  const tmpRoot = makeTmpDir('nb-crew-graph-install-');
+  try {
+    const fakeHome = path.join(tmpRoot, 'home');
+    const soloCrewDir = path.join(tmpRoot, 'crew-solo');
+    const flashmobCrewDir = path.join(tmpRoot, 'crew-flashmob');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(soloCrewDir, { recursive: true });
+    fs.mkdirSync(flashmobCrewDir, { recursive: true });
+
+    // 1. Release asset metadata points to public openasocket/crew-graph releases + SHA256SUMS.txt
+    assert.strictEqual(
+      CREW_GRAPH_RELEASE_BASE_URL,
+      'https://github.com/openasocket/crew-graph/releases/latest/download'
+    );
+    assert.strictEqual(CREW_GRAPH_RELEASE_ASSETS.checksums, 'SHA256SUMS.txt');
+    assert.strictEqual(CREW_GRAPH_RELEASE_ASSETS['darwin-arm64'], 'crew-graph-aarch64-apple-darwin.tar.gz');
+
+    // 2. Solo persona mode (no graph-owner.json): plans cargo install from openasocket/crew-graph.git
+    const soloPlan = buildInstallPlan({
+      platform: 'darwin',
+      tools: ['crew-graph'],
+      env: { HOME: fakeHome, CREW_CONFIG_DIR: soloCrewDir },
+      managers: { cargo: '/usr/local/bin/cargo' },
+      skipDetectInstalled: true,
+      includeDefaultDirs: false,
+    });
+    assert.strictEqual(soloPlan.items.length, 1);
+    assert.strictEqual(soloPlan.items[0].action, 'install');
+    assert.strictEqual(soloPlan.items[0].manager, 'cargo');
+    assert.deepStrictEqual(soloPlan.items[0].args, [
+      'install',
+      '--git',
+      'https://github.com/openasocket/crew-graph.git',
+      '--locked',
+      'crew-graph',
+    ]);
+
+    // 3. CrewFlashMob ownership mode: $CREW_CONFIG_DIR/graph-owner.json has owner === "crew-flashmob"
+    fs.writeFileSync(
+      path.join(flashmobCrewDir, 'graph-owner.json'),
+      JSON.stringify({ schemaVersion: 1, owner: 'crew-flashmob', version: '0.5.0' }) + '\n'
+    );
+    const fmPlan = buildInstallPlan({
+      platform: 'darwin',
+      tools: ['crew-graph'],
+      env: { HOME: fakeHome, CREW_CONFIG_DIR: flashmobCrewDir },
+      managers: { cargo: '/usr/local/bin/cargo' },
+      skipDetectInstalled: true,
+      includeDefaultDirs: false,
+    });
+    assert.strictEqual(fmPlan.graphOwner, 'crew-flashmob');
+    assert.strictEqual(fmPlan.deferredToOwner, 1);
+    assert.strictEqual(fmPlan.items[0].action, 'managed-by-crew-flashmob');
+    assert.strictEqual(fmPlan.items[0].managedBy, 'crew-flashmob');
+
+    let spawnCalled = false;
+    const fmReport = executeInstallPlan(fmPlan, {
+      dryRun: false,
+      spawnFn: () => {
+        spawnCalled = true;
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.strictEqual(spawnCalled, false, 'must not spawn cargo when crew-flashmob owns graph tooling');
+    assert.strictEqual(fmReport.summary.deferredToOwner, 1);
+    assert.strictEqual(fmReport.summary.failed, 0);
+    assert.strictEqual(fmReport.results[0].status, 'deferred-to-crew-flashmob');
+    assert.strictEqual(fmReport.results[0].ok, true);
+
+    // 4. Hostile symlinked graph-owner.json fails closed
+    if (process.platform !== 'win32') {
+      const symCrewDir = path.join(tmpRoot, 'crew-sym');
+      fs.mkdirSync(symCrewDir, { recursive: true });
+      const outside = path.join(tmpRoot, 'outside.json');
+      fs.writeFileSync(outside, '{"owner":"crew-flashmob"}\n');
+      fs.symlinkSync(outside, path.join(symCrewDir, 'graph-owner.json'));
+      assert.throws(
+        () => buildInstallPlan({
+          platform: 'darwin',
+          tools: ['crew-graph'],
+          env: { HOME: fakeHome, CREW_CONFIG_DIR: symCrewDir },
+          managers: { cargo: '/usr/local/bin/cargo' },
+          skipDetectInstalled: true,
+          includeDefaultDirs: false,
+        }),
+        /symlink/i
+      );
+    }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

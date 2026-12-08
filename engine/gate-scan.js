@@ -149,6 +149,7 @@ const SKIPPED_DIRS = new Set([
   '.local',
   '.ai-audit',
   '.crew',
+  '.propellerhead-graph',
   'rustygraphify-out',
 ]);
 

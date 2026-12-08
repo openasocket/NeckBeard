@@ -41,6 +41,8 @@ jobs:
               f.startsWith(".maestro/") ||
               f.startsWith(".iconset/") ||
               f.startsWith(".github/workflows/") ||
+              f === ".crew/graph.json" ||
+              f.startsWith(".propellerhead-graph/") ||
               f.startsWith("rustygraphify-out/") ||
               f === "CLAUDE.md" ||
               f.endsWith(".DS_Store")

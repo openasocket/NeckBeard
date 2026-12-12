@@ -49,6 +49,7 @@ NeckBeard/
 │   ├── gate-scan.js                   # Structural Safe / Fast@Load gate & --variant scanner (ast-grep/shellcheck or pure-Node fallback)
 │   └── mcp-adapter.js                 # Optional read-only MCP templates, INV-16 validator, untrusted data fencer & safe CDP argv helper
 ├── lib/
+│   ├── auto-update.js                 # Solo-mode daily (24h) auto-updater (defers to CrewFlashMob 8h updater when installed)
 │   └── fs-safe.js                     # Fail-closed symlink rejection, bounded reads, atomic no-follow writes, Win cmd safety
 ├── skills/
 │   ├── neckbeard/SKILL.md             # Core question ladder & 3 Gates (Safe, Fast@Load, Done)
@@ -91,6 +92,7 @@ NeckBeard/
     ├── activation.test.js             # Standalone standby, one-shot, /crew on|off & subagent scoping tests
     ├── antigravity-mode.test.js       # Antigravity 1x skills vs 4x agents mode & GEMINI.md rule tests
     ├── audit-plan.test.js             # Audit chunking, coverage verification & --security focus tests
+    ├── auto-update.test.js            # Solo 24h cadence, CrewFlashMob deferral, enclave/desktop/dirty-worktree & CLI/hook tests
     ├── context-budget.test.js         # Standby context-cost (<= 140B desc, <= 24 KiB cap, 0B hooks) & tooling-hygiene guardrails
     ├── cursor.test.js                 # Cursor manifest, hook adapter & sync hardening tests
     ├── foundry-mcp.test.js            # Crew Foundry allowlist, enclave blocks, INV-16 MCP validation, fencing & safe CDP args tests
@@ -131,6 +133,7 @@ At **both `full` and `paranoid`** levels (`EL-04` parity; off at `lite`/`off` or
 - **Antigravity 1× Skills Mode (`scripts/antigravity-mode.js`):** Defaults to `skills` (1× quota) mode on Antigravity CLI by renaming installed `agents/` to `agents.disabled/`, stripping `"agents"` from installed `plugin.json` and `.cursor-plugin/plugin.json`, and maintaining a reversible fenced rule block in `~/.gemini/GEMINI.md` (reversible via `--antigravity-mode=agents`, `--antigravity-agents`, or `CREW_ANTIGRAVITY_MODE=agents`).
 - **Tri-State Tooling Policy & Graph Ownership (`hooks/tooling.js`):** Pure `< 1 ms` filesystem/`PATH` resolution (`auto | enabled | disabled`) for SlopTimize (`st`) and standalone CrewGraph (`crew-graph`, reading `.crew/graph.json` -> `.propellerhead-graph/graph.json` -> `rustygraphify-out/graph.json` read-only legacy fallback, building solo via `--owner neckbeard --respect-owner` and yielding writes to `crew-flashmob graph refresh` when `$CREW_CONFIG_DIR/graph-owner.json` has `owner: "crew-flashmob"`), respecting env overrides, persisted `~/.config/neckbeard/config.json`, and `$CREW_CONFIG_DIR/registry.json` fail-closed.
 - **Fail-Closed Filesystem & Process I/O (`lib/fs-safe.js`):** All installer, config, and state writes reject target and ancestor symlinks (`assertNotSymlinkIfExists`, `assertNoAncestorSymlinks`, `assertNoSymlinksInTree`), bound file reads (`readRegularFileBounded`, `readJsonObjectBounded`), use atomic no-follow writes (`writeAtomicNoFollow`, `appendNoFollow`), stage directory swaps with rollback (`copyTreeSafe`), and validate Windows `PATHEXT` and `cmd.exe` arguments.
+- **Solo-Mode Daily Auto-Update (`lib/auto-update.js`):** When installed standalone without CrewFlashMob (or when CrewFlashMob's auto-update / persona updates are disabled), runs a `< 1 ms` non-blocking check on `SessionStart` (`hooks/session-start.js`, emitting `0` extra stdout bytes) and spawns a detached, unref'd background updater once every `24` hours (configurable `1..168h`; disableable via `CREW_AUTO_UPDATE=0`, `NECKBEARD_AUTO_UPDATE=0`, or config) inside supported CLI harnesses only (never inside Crew Desktop `CREW_APP=1`, `NODE_TEST_CONTEXT`, or `CREW_ENCLAVE=1` / `CREW_NO_NETWORK=1`). Defers cleanly (`status: "deferred_to_flashmob"`) whenever `$CREW_CONFIG_DIR/registry/personas/flashmob.json` exists and CrewFlashMob persona auto-updates remain enabled. Persists atomic `0o600` symlink-safe state in `$CREW_CONFIG_DIR/auto-update/neckbeard.json` with an exclusive `wx` lockfile (5m stale guard), queries GitHub Releases over HTTPS-only (`<= 256 KiB`, 5s timeout, strict semver), refuses to overwrite dirty local git worktrees (`update_available`), and shallow-clones standalone releases with hardened git flags (`core.hooksPath=/dev/null`, `core.fsmonitor=false`, `core.symlinks=false`, `protocol.file.allow=never`, `shell: false`) after manifest version verification.
 
 ### 3.4 Unified `$CREW_CONFIG_DIR` 3-Tier Memory (`hooks/memory.js`)
 - Tier 1 (`memory/agents/neckbeard/`): bounded `preferences.jsonl` (`<= 24`), `insights.jsonl` (`<= 40`), `learned-skills/<slug>.md` (`<= 20`), `dead-ends.jsonl` (`<= 32`).

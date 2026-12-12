@@ -1,6 +1,6 @@
 {
   "name": "neckbeard",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "private": true,
   "description": "Smallest change that is correct, safe at the boundary it crosses, fast and scalable at a named load, simple for the end user, and finished.",
   "license": "AGPL-3.0-only",
@@ -50,6 +50,8 @@
     "bench": "node engine/perf-bench.js",
     "audit:cve": "node engine/sarif-osv.js --cve",
     "audit:debt": "node engine/risk-diff.js --debt",
-    "gate:scan": "node engine/gate-scan.js"
+    "gate:scan": "node engine/gate-scan.js",
+    "update:status": "node lib/auto-update.js status",
+    "update:check": "node lib/auto-update.js check"
   }
 }

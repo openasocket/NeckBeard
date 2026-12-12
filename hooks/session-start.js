@@ -20,6 +20,7 @@ const { ensureFreshBoundaryMap, formatProjectContext } = require('./surface');
 const { hasVibes, formatVibesContext } = require('./vibes');
 const { formatCompactMemoryDigest } = require('./memory');
 const { resolveToolingRuntime, formatToolingContext } = require('./tooling');
+const { maybeSpawnBackgroundUpdateCheck } = require('../lib/auto-update');
 
 function buildFullNeckbeardContext(input = {}, env = process.env, ensembleInfoOverride = null, levelOverride = null) {
   const safeInput = input || {};
@@ -70,6 +71,12 @@ module.exports = { buildFullNeckbeardContext, buildFullContext: buildFullNeckbea
 if (require.main === module) {
   (async () => {
     const input = await readInput();
+    try {
+      maybeSpawnBackgroundUpdateCheck({
+        env: process.env,
+        harness: input && typeof input.harness === 'string' ? input.harness : null,
+      });
+    } catch { /* best-effort; never emit stdout or fail SessionStart */ }
     const sessionId = input.session_id || input.sessionId || '';
     const cwd = input.cwd || process.cwd();
     const act = _act.resolveActivation('neckbeard', sessionId, process.env, {

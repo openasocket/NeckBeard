@@ -26,6 +26,7 @@ const {
 const { getCrewConfigDir } = require('../hooks/ensemble');
 const {
   findSensitiveMatch,
+  parseIndirectBridgeEntry,
   readProjectConfig,
   sanitizeLoad,
 } = require('../hooks/surface');
@@ -38,6 +39,10 @@ const MAX_DATASET_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_DATASET_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_DATASET_FILES = 256;
 const MAX_SARIF_RESULTS = 50000;
+const MAX_SARIF_CODEFLOWS = 4;
+const MAX_SARIF_THREADFLOWS = 4;
+const MAX_SARIF_FLOW_LOCATIONS = 32;
+const MAX_SEMGREP_TRACE_DEPTH = 8;
 const MAX_ADVISORY_RECORDS = 200000;
 const MAX_PACKAGES_PER_MANIFEST = 20000;
 const MAX_BRIDGE_SOURCE_FILES = 64;
@@ -953,6 +958,8 @@ function extractBoundaryBridgeIndex(projectConfig) {
 
   const bridgeFiles = new Map();
   const boundaryFiles = new Map();
+  const indirectBridgeFiles = new Map();
+  let indirectBridgeCount = 0;
 
   for (const [file, rec] of byFile.entries()) {
     const extArr = [...rec.external].sort();
@@ -969,12 +976,37 @@ function extractBoundaryBridgeIndex(projectConfig) {
     }
   }
 
+  const arch = isPlainObject(projectConfig && projectConfig.architecture)
+    ? projectConfig.architecture
+    : null;
+  if (arch && Array.isArray(arch.indirectBridges)) {
+    for (const rawEntry of arch.indirectBridges) {
+      const parsed = parseIndirectBridgeEntry(rawEntry);
+      if (!parsed) continue;
+      indirectBridgeCount += 1;
+      for (const chainFile of parsed.chain) {
+        let entry = indirectBridgeFiles.get(chainFile);
+        if (!entry) {
+          entry = { chains: [], sinks: new Set(), minHops: parsed.hops };
+          indirectBridgeFiles.set(chainFile, entry);
+        }
+        if (entry.chains.length < 4 && !entry.chains.includes(parsed.normalized)) {
+          entry.chains.push(parsed.normalized);
+        }
+        for (const s of parsed.sinks) entry.sinks.add(s);
+        if (parsed.hops < entry.minHops) entry.minHops = parsed.hops;
+      }
+    }
+  }
+
   return {
     configPresent: Boolean(projectConfig),
     boundaryCount: boundaryFiles.size,
     bridgeCount: bridgeFiles.size,
+    indirectBridgeCount,
     boundaryFiles,
     bridgeFiles,
+    indirectBridgeFiles,
   };
 }
 
@@ -1078,8 +1110,14 @@ function scoreFinding(item) {
   let score = SEVERITY_BASE_SCORE[sev];
   if (item.onBoundaryBridge) {
     score += 250;
+  } else if (item.onIndirectBridge) {
+    score += 150;
   } else if (item.onBoundaryFile) {
     score += 50;
+  }
+  if (item.taintFlow) {
+    score += 100;
+    if (item.taintCrossesBoundary) score += 50;
   }
   if (item.inKev) {
     score += 500;
@@ -1095,7 +1133,7 @@ function scoreFinding(item) {
     item.highEpss ||
     sev === 'critical' ||
     sev === 'high' ||
-    (sev === 'medium' && item.onBoundaryBridge)
+    (sev === 'medium' && (item.onBoundaryBridge || item.onIndirectBridge || Boolean(item.taintFlow)))
       ? 'Must fix'
       : (sev === 'medium' ? 'Should fix' : 'Track');
 
@@ -1105,9 +1143,12 @@ function scoreFinding(item) {
 function crossRankFindings(findings, bridgeIndex, kevEpssIndex, bridgePkgUsage = null) {
   const ranked = findings.map((f) => {
     let onBoundaryBridge = false;
+    let onIndirectBridge = false;
     let onBoundaryFile = false;
     let boundarySinks = null;
     let bridgeFiles = null;
+    let indirectBridgeChains = null;
+    let taintCrossesBoundary = false;
 
     if (bridgeIndex) {
       if (f.file && bridgeIndex.boundaryFiles.has(f.file)) {
@@ -1124,12 +1165,32 @@ function crossRankFindings(findings, bridgeIndex, kevEpssIndex, bridgePkgUsage =
           bridgeFiles = [...usedBy].sort().slice(0, 8);
         }
       }
+      if (f.file && bridgeIndex.indirectBridgeFiles && bridgeIndex.indirectBridgeFiles.has(f.file)) {
+        const ind = bridgeIndex.indirectBridgeFiles.get(f.file);
+        onIndirectBridge = true;
+        onBoundaryFile = true;
+        indirectBridgeChains = ind.chains.slice(0, 2);
+      }
+      if (f.taintFlow && Array.isArray(f.taintFlow.files) && f.taintFlow.files.length > 0) {
+        let sawExt = false;
+        let sawInt = false;
+        for (const tfFile of f.taintFlow.files) {
+          const info = bridgeIndex.boundaryFiles.get(tfFile);
+          if (!info) continue;
+          if (info.external.length > 0) sawExt = true;
+          if (info.internal.length > 0) sawInt = true;
+        }
+        if (sawExt && sawInt) taintCrossesBoundary = true;
+      }
     }
 
     const kevInfo = lookupKevEpss(f.cves || [], kevEpssIndex);
     const enriched = {
       ...f,
       onBoundaryBridge,
+      ...(onIndirectBridge ? { onIndirectBridge: true } : {}),
+      ...(indirectBridgeChains ? { indirectBridgeChains } : {}),
+      ...(taintCrossesBoundary ? { taintCrossesBoundary: true } : {}),
       ...(boundarySinks ? { boundarySinks } : {}),
       ...(bridgeFiles ? { bridgeFiles } : {}),
       inKev: kevInfo.inKev,
@@ -1152,6 +1213,8 @@ function crossRankFindings(findings, bridgeIndex, kevEpssIndex, bridgePkgUsage =
     (Number(Boolean(b.inKev)) - Number(Boolean(a.inKev))) ||
     (Number(Boolean(b.highEpss)) - Number(Boolean(a.highEpss))) ||
     (Number(Boolean(b.onBoundaryBridge)) - Number(Boolean(a.onBoundaryBridge))) ||
+    (Number(Boolean(b.onIndirectBridge)) - Number(Boolean(a.onIndirectBridge))) ||
+    (Number(Boolean(b.taintFlow)) - Number(Boolean(a.taintFlow))) ||
     ((SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0)) ||
     String(a.file || a.package || '').localeCompare(String(b.file || b.package || '')) ||
     ((a.line || 0) - (b.line || 0)) ||
@@ -1273,6 +1336,57 @@ function extractSarifRuleMeta(run) {
   return { byId, byIndex };
 }
 
+function extractSarifTaintFlow(res, repoRoot) {
+  if (!isPlainObject(res) || !Array.isArray(res.codeFlows) || res.codeFlows.length === 0) {
+    return null;
+  }
+  const cfLimit = Math.min(res.codeFlows.length, MAX_SARIF_CODEFLOWS);
+  for (let i = 0; i < cfLimit; i += 1) {
+    const cf = res.codeFlows[i];
+    if (!isPlainObject(cf) || !Array.isArray(cf.threadFlows)) continue;
+    const tfLimit = Math.min(cf.threadFlows.length, MAX_SARIF_THREADFLOWS);
+    for (let j = 0; j < tfLimit; j += 1) {
+      const tf = cf.threadFlows[j];
+      if (!isPlainObject(tf) || !Array.isArray(tf.locations) || tf.locations.length === 0) continue;
+      const locLimit = Math.min(tf.locations.length, MAX_SARIF_FLOW_LOCATIONS);
+      const steps = [];
+      const uniqueFiles = [];
+      const seenFiles = new Set();
+      for (let k = 0; k < locLimit; k += 1) {
+        const tfLoc = tf.locations[k];
+        if (!isPlainObject(tfLoc)) continue;
+        const loc = isPlainObject(tfLoc.location) ? tfLoc.location : tfLoc;
+        const phys = isPlainObject(loc.physicalLocation) ? loc.physicalLocation : null;
+        if (!phys) continue;
+        const uri = isPlainObject(phys.artifactLocation) ? phys.artifactLocation.uri : '';
+        const stepFile = normalizeSarifFile(uri, repoRoot);
+        if (!stepFile || stepFile === 'unknown') continue;
+        let stepLine = 0;
+        if (isPlainObject(phys.region)) {
+          const sl = Number(phys.region.startLine);
+          if (Number.isInteger(sl) && sl > 0) stepLine = sl;
+        }
+        steps.push({ file: stepFile, line: stepLine });
+        if (!seenFiles.has(stepFile)) {
+          seenFiles.add(stepFile);
+          if (uniqueFiles.length < 8) uniqueFiles.push(stepFile);
+        }
+      }
+      if (steps.length >= 2) {
+        const first = steps[0];
+        const last = steps[steps.length - 1];
+        return {
+          hops: steps.length - 1,
+          source: first.line > 0 ? `${first.file}:${first.line}` : first.file,
+          sink: last.line > 0 ? `${last.file}:${last.line}` : last.file,
+          files: uniqueFiles,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 function parseSarifDocument(parsed, repoRoot = null) {
   if (!isPlainObject(parsed)) {
     throw new Error('Invalid SARIF: root must be a JSON object');
@@ -1389,6 +1503,7 @@ function parseSarifDocument(parsed, repoRoot = null) {
       const cwes = [...cweSet].sort();
       const cves = [...cveSet].sort();
       const cwe = cwes.length > 0 ? cwes[0] : null;
+      const taintFlow = extractSarifTaintFlow(res, repoRoot);
 
       const dedupKey = `${ruleId.toLowerCase()}|${file}|${line}|${cwe || ''}`;
       const existing = dedup.get(dedupKey);
@@ -1397,6 +1512,9 @@ function parseSarifDocument(parsed, repoRoot = null) {
         existing.variantsCollapsed += 1;
         if ((SEVERITY_RANK[severity] || 0) > (SEVERITY_RANK[existing.severity] || 0)) {
           existing.severity = severity;
+        }
+        if (!existing.taintFlow && taintFlow) {
+          existing.taintFlow = taintFlow;
         }
         for (const c of cves) {
           existing._cveSet.add(c);
@@ -1412,6 +1530,7 @@ function parseSarifDocument(parsed, repoRoot = null) {
           cwe,
           _cveSet: new Set(cves),
           tool: toolName,
+          taintFlow,
           variantsCollapsed: 1,
         });
       }
@@ -1430,6 +1549,7 @@ function parseSarifDocument(parsed, repoRoot = null) {
       message: item.message,
       cwe: item.cwe,
       tool: item.tool,
+      ...(item.taintFlow ? { taintFlow: item.taintFlow } : {}),
       ...(sortedCves.length > 0 ? { cves: sortedCves } : {}),
       ...(item.variantsCollapsed > 1 ? { variantsCollapsed: item.variantsCollapsed } : {}),
     };
@@ -1438,6 +1558,262 @@ function parseSarifDocument(parsed, repoRoot = null) {
 
   return {
     version: typeof parsed.version === 'string' ? parsed.version.trim() : '2.1.0',
+    tools: [...tools].sort(),
+    rawResultCount: rawCount,
+    duplicatesRemoved,
+    truncatedResults,
+    findings,
+  };
+}
+
+// --- Semgrep JSON Parser & Taint dataflow_trace Extractor ---
+
+function isSemgrepJsonDocument(parsed) {
+  if (!isPlainObject(parsed)) return false;
+  if (Array.isArray(parsed.runs)) return false;
+  if (!Array.isArray(parsed.results)) return false;
+  if (
+    Array.isArray(parsed.errors) ||
+    isPlainObject(parsed.paths) ||
+    typeof parsed.engine_requested === 'string'
+  ) {
+    return true;
+  }
+  return parsed.results.some((r) => isPlainObject(r) && typeof r.check_id === 'string');
+}
+
+function collectSemgrepLocStep(rawLoc, repoRoot, steps) {
+  if (steps.length >= MAX_SARIF_FLOW_LOCATIONS || !isPlainObject(rawLoc)) return;
+  const rawPath = typeof rawLoc.path === 'string' ? rawLoc.path : '';
+  const stepFile = normalizeSarifFile(rawPath, repoRoot);
+  if (!stepFile || stepFile === 'unknown') return;
+  let stepLine = 0;
+  if (isPlainObject(rawLoc.start)) {
+    const sl = Number(rawLoc.start.line);
+    if (Number.isInteger(sl) && sl > 0) stepLine = sl;
+  }
+  const prev = steps.length > 0 ? steps[steps.length - 1] : null;
+  if (prev && prev.file === stepFile && prev.line === stepLine) return;
+  steps.push({ file: stepFile, line: stepLine });
+}
+
+function walkSemgrepTraceNode(node, repoRoot, steps, depth = 0) {
+  if (depth > MAX_SEMGREP_TRACE_DEPTH || steps.length >= MAX_SARIF_FLOW_LOCATIONS || !node) return;
+  if (Array.isArray(node) && node.length >= 2 && typeof node[0] === 'string') {
+    const tag = node[0];
+    const body = node[1];
+    if (tag === 'CliLoc' && Array.isArray(body) && isPlainObject(body[0])) {
+      collectSemgrepLocStep(body[0], repoRoot, steps);
+      return;
+    }
+    if (tag === 'CliCall' && Array.isArray(body)) {
+      const callLoc = body[0];
+      if (Array.isArray(callLoc) && isPlainObject(callLoc[0])) {
+        collectSemgrepLocStep(callLoc[0], repoRoot, steps);
+      } else if (isPlainObject(callLoc)) {
+        collectSemgrepLocStep(callLoc, repoRoot, steps);
+      }
+      const interVars = Array.isArray(body[1]) ? body[1] : [];
+      for (const iv of interVars) {
+        if (steps.length >= MAX_SARIF_FLOW_LOCATIONS) break;
+        if (isPlainObject(iv)) collectSemgrepLocStep(iv.location || iv, repoRoot, steps);
+      }
+      if (body[2]) walkSemgrepTraceNode(body[2], repoRoot, steps, depth + 1);
+      return;
+    }
+  }
+  if (isPlainObject(node)) {
+    if (isPlainObject(node.location)) {
+      collectSemgrepLocStep(node.location, repoRoot, steps);
+    } else if (typeof node.path === 'string') {
+      collectSemgrepLocStep(node, repoRoot, steps);
+    }
+  }
+}
+
+function extractSemgrepTaintFlow(dataflowTrace, fallbackFile, fallbackLine, repoRoot) {
+  if (!isPlainObject(dataflowTrace)) return null;
+  const steps = [];
+  if (dataflowTrace.taint_source) {
+    walkSemgrepTraceNode(dataflowTrace.taint_source, repoRoot, steps, 0);
+  }
+  if (Array.isArray(dataflowTrace.intermediate_vars)) {
+    for (const iv of dataflowTrace.intermediate_vars) {
+      if (steps.length >= MAX_SARIF_FLOW_LOCATIONS) break;
+      if (isPlainObject(iv)) collectSemgrepLocStep(iv.location || iv, repoRoot, steps);
+    }
+  }
+  if (dataflowTrace.taint_sink) {
+    walkSemgrepTraceNode(dataflowTrace.taint_sink, repoRoot, steps, 0);
+  } else if (steps.length === 1 && fallbackFile && fallbackFile !== 'unknown') {
+    collectSemgrepLocStep({ path: fallbackFile, start: { line: fallbackLine } }, repoRoot, steps);
+  }
+  if (steps.length < 2) return null;
+
+  const uniqueFiles = [];
+  const seenFiles = new Set();
+  for (const st of steps) {
+    if (!seenFiles.has(st.file)) {
+      seenFiles.add(st.file);
+      if (uniqueFiles.length < 8) uniqueFiles.push(st.file);
+    }
+  }
+  const first = steps[0];
+  const last = steps[steps.length - 1];
+  return {
+    hops: steps.length - 1,
+    source: first.line > 0 ? `${first.file}:${first.line}` : first.file,
+    sink: last.line > 0 ? `${last.file}:${last.line}` : last.file,
+    files: uniqueFiles,
+  };
+}
+
+function parseSemgrepJsonDocument(parsed, repoRoot = null) {
+  if (!isPlainObject(parsed)) {
+    throw new Error('Invalid Semgrep JSON: root must be a JSON object');
+  }
+  if (!Array.isArray(parsed.results)) {
+    throw new Error('Invalid Semgrep JSON: missing "results" array');
+  }
+
+  const dedup = new Map();
+  let rawCount = 0;
+  let duplicatesRemoved = 0;
+  let truncatedResults = false;
+  const tools = new Set();
+  const defaultTool = typeof parsed.engine_requested === 'string' && parsed.engine_requested.trim()
+    ? `Semgrep ${sanitizeText(parsed.engine_requested.trim(), 16)}`
+    : 'Semgrep';
+
+  for (const res of parsed.results) {
+    if (rawCount >= MAX_SARIF_RESULTS) {
+      truncatedResults = true;
+      break;
+    }
+    if (!isPlainObject(res)) continue;
+    rawCount += 1;
+
+    const ruleId = sanitizeText(
+      (typeof res.check_id === 'string' && res.check_id.trim()) ||
+      (typeof res.rule_id === 'string' && res.rule_id.trim()) ||
+      'unknown-rule',
+      96
+    ) || 'unknown-rule';
+
+    const extra = isPlainObject(res.extra) ? res.extra : {};
+    const meta = isPlainObject(extra.metadata) ? extra.metadata : {};
+    const engineKind = typeof extra.engine_kind === 'string' && extra.engine_kind.trim()
+      ? `Semgrep ${sanitizeText(extra.engine_kind.trim(), 16)}`
+      : defaultTool;
+    tools.add(engineKind);
+
+    const file = normalizeSarifFile(typeof res.path === 'string' ? res.path : '', repoRoot);
+    let line = 0;
+    if (isPlainObject(res.start)) {
+      const startLine = Number(res.start.line);
+      if (Number.isInteger(startLine) && startLine > 0) line = startLine;
+    }
+
+    const rawSev = typeof extra.severity === 'string' ? extra.severity.trim().toLowerCase() : '';
+    const mappedLevel = rawSev === 'error' ? 'error'
+      : rawSev === 'warning' ? 'warning'
+      : rawSev === 'info' ? 'note'
+      : null;
+    const explicitSev = rawSev === 'critical'
+      ? 'critical'
+      : (typeof meta.severity === 'string' ? meta.severity : (typeof meta.impact === 'string' && /^(?:critical|high|medium|low)$/i.test(meta.impact.trim()) ? meta.impact.trim() : null));
+    const severity = normalizeSeverity(
+      explicitSev,
+      mappedLevel,
+      meta['security-severity'] !== undefined ? meta['security-severity'] : NaN
+    );
+
+    const rawMsg = typeof extra.message === 'string' && extra.message.trim()
+      ? extra.message
+      : ruleId;
+    const message = sanitizeText(rawMsg, 240);
+
+    const cweSet = new Set();
+    const cveSet = new Set();
+    extractCwesFromText(ruleId, cweSet);
+    extractCvesFromText(ruleId, cveSet);
+    extractCwesFromText(String(rawMsg || ''), cweSet);
+    extractCvesFromText(String(rawMsg || ''), cveSet);
+
+    if (typeof meta.cwe === 'string') extractCwesFromText(meta.cwe, cweSet);
+    if (Array.isArray(meta.cwe)) {
+      for (const c of meta.cwe) extractCwesFromText(String(c || ''), cweSet);
+    }
+    if (typeof meta.cve === 'string') extractCvesFromText(meta.cve, cveSet);
+    if (Array.isArray(meta.cve)) {
+      for (const c of meta.cve) extractCvesFromText(String(c || ''), cveSet);
+    }
+    if (Array.isArray(meta.cves)) {
+      for (const c of meta.cves) extractCvesFromText(String(c || ''), cveSet);
+    }
+    if (Array.isArray(meta.tags)) {
+      for (const t of meta.tags) {
+        extractCwesFromText(String(t || ''), cweSet);
+        extractCvesFromText(String(t || ''), cveSet);
+      }
+    }
+
+    const cwes = [...cweSet].sort();
+    const cves = [...cveSet].sort();
+    const cwe = cwes.length > 0 ? cwes[0] : null;
+    const taintFlow = extractSemgrepTaintFlow(extra.dataflow_trace, file, line, repoRoot);
+
+    const dedupKey = `${ruleId.toLowerCase()}|${file}|${line}|${cwe || ''}`;
+    const existing = dedup.get(dedupKey);
+    if (existing) {
+      duplicatesRemoved += 1;
+      existing.variantsCollapsed += 1;
+      if ((SEVERITY_RANK[severity] || 0) > (SEVERITY_RANK[existing.severity] || 0)) {
+        existing.severity = severity;
+      }
+      if (!existing.taintFlow && taintFlow) {
+        existing.taintFlow = taintFlow;
+      }
+      for (const c of cves) existing._cveSet.add(c);
+    } else {
+      dedup.set(dedupKey, {
+        source: 'semgrep-json',
+        ruleId,
+        severity,
+        file,
+        line,
+        message,
+        cwe,
+        _cveSet: new Set(cves),
+        tool: engineKind,
+        taintFlow,
+        variantsCollapsed: 1,
+      });
+    }
+  }
+
+  if (tools.size === 0) tools.add(defaultTool);
+
+  const findings = [...dedup.values()].map((item) => {
+    const sortedCves = [...item._cveSet].sort();
+    return {
+      source: item.source,
+      ruleId: item.ruleId,
+      severity: item.severity,
+      file: item.file,
+      line: item.line,
+      message: item.message,
+      cwe: item.cwe,
+      tool: item.tool,
+      ...(item.taintFlow ? { taintFlow: item.taintFlow } : {}),
+      ...(sortedCves.length > 0 ? { cves: sortedCves } : {}),
+      ...(item.variantsCollapsed > 1 ? { variantsCollapsed: item.variantsCollapsed } : {}),
+    };
+  });
+
+  return {
+    format: 'semgrep-json',
+    version: typeof parsed.version === 'string' ? sanitizeText(parsed.version.trim(), 32) : 'unknown',
     tools: [...tools].sort(),
     rawResultCount: rawCount,
     duplicatesRemoved,
@@ -2008,6 +2384,8 @@ function summarizeFindings(findings) {
     low: 0,
     info: 0,
     onBoundaryBridge: 0,
+    onIndirectBridge: 0,
+    withTaintFlow: 0,
     inKev: 0,
     highEpss: 0,
   };
@@ -2019,45 +2397,54 @@ function summarizeFindings(findings) {
       counts[f.severity] += 1;
     }
     if (f.onBoundaryBridge) counts.onBoundaryBridge += 1;
+    if (f.onIndirectBridge) counts.onIndirectBridge += 1;
+    if (f.taintFlow) counts.withTaintFlow += 1;
     if (f.inKev) counts.inKev += 1;
     if (f.highEpss) counts.highEpss += 1;
   }
   return counts;
 }
 
-function runSarifBridge(sarifPathInput, repoRoot, opts = {}, deps = {}) {
+function runStaticReportBridge(reportPathInput, repoRoot, opts = {}, deps = {}, expectedFormat = 'auto') {
   const env = deps.env || process.env;
   const cwd = deps.cwd || process.cwd();
   const resolvedRoot = validateRepoRoot(repoRoot);
+  const flagLabel = expectedFormat === 'semgrep-json' ? '--semgrep-json' : '--sarif';
+  const fileLabel = expectedFormat === 'semgrep-json' ? 'Semgrep JSON file' : 'SARIF file';
 
-  assertNonEmptyPath(sarifPathInput, '--sarif');
-  if (CONTROL_CHAR_RE.test(sarifPathInput)) {
-    throw new Error('Invalid --sarif path: contains control characters');
+  assertNonEmptyPath(reportPathInput, flagLabel);
+  if (CONTROL_CHAR_RE.test(reportPathInput)) {
+    throw new Error(`Invalid ${flagLabel} path: contains control characters`);
   }
-  const resolvedSarif = path.isAbsolute(sarifPathInput)
-    ? path.resolve(sarifPathInput)
-    : path.resolve(cwd, sarifPathInput);
+  const resolvedReport = path.isAbsolute(reportPathInput)
+    ? path.resolve(reportPathInput)
+    : path.resolve(cwd, reportPathInput);
 
-  assertNoAncestorSymlinks(resolvedSarif, 'SARIF file');
-  const rawSarif = readRegularFileBounded(resolvedSarif, MAX_SARIF_BYTES, 'SARIF file');
-  let parsedSarif;
+  assertNoAncestorSymlinks(resolvedReport, fileLabel);
+  const rawReport = readRegularFileBounded(resolvedReport, MAX_SARIF_BYTES, fileLabel);
+  let parsedDoc;
   try {
-    parsedSarif = JSON.parse(rawSarif);
+    parsedDoc = JSON.parse(rawReport);
   } catch {
-    throw new Error('Invalid SARIF JSON');
+    throw new Error(expectedFormat === 'semgrep-json' ? 'Invalid Semgrep JSON' : 'Invalid SARIF JSON');
   }
 
-  const sarif = parseSarifDocument(parsedSarif, resolvedRoot);
+  const useSemgrep = expectedFormat === 'semgrep-json' || (expectedFormat === 'auto' && isSemgrepJsonDocument(parsedDoc));
+  const report = useSemgrep
+    ? parseSemgrepJsonDocument(parsedDoc, resolvedRoot)
+    : parseSarifDocument(parsedDoc, resolvedRoot);
+
   const projectConfig = readProjectConfigSafe(resolvedRoot, env);
   const bridgeIndex = extractBoundaryBridgeIndex(projectConfig);
   const kevEpssIndex = loadKevEpssIndex(env);
-  const ranked = crossRankFindings(sarif.findings, bridgeIndex, kevEpssIndex);
+  const ranked = crossRankFindings(report.findings, bridgeIndex, kevEpssIndex);
   const summary = {
     ...summarizeFindings(ranked),
-    rawResults: sarif.rawResultCount,
-    duplicatesRemoved: sarif.duplicatesRemoved,
+    rawResults: report.rawResultCount,
+    duplicatesRemoved: report.duplicatesRemoved,
     boundaryBridgesConfigured: bridgeIndex.bridgeCount,
-    ...(sarif.truncatedResults ? { sarifResultsTruncated: true } : {}),
+    ...(bridgeIndex.indirectBridgeCount > 0 ? { indirectBridgesConfigured: bridgeIndex.indirectBridgeCount } : {}),
+    ...(report.truncatedResults ? { sarifResultsTruncated: true } : {}),
   };
 
   const failed = Boolean(
@@ -2069,10 +2456,10 @@ function runSarifBridge(sarifPathInput, repoRoot, opts = {}, deps = {}) {
     exitCode: failed ? 1 : 0,
     payload: {
       status: failed ? 'fail' : 'ok',
-      mode: 'sarif',
+      mode: useSemgrep ? 'semgrep-json' : 'sarif',
       enclave: isEnclaveEnabled(opts, env),
-      sarifVersion: sarif.version,
-      tools: sarif.tools,
+      ...(useSemgrep ? { semgrepVersion: report.version } : { sarifVersion: report.version }),
+      tools: report.tools,
       kevEpss: {
         synced: kevEpssIndex.synced,
         digestVerified: kevEpssIndex.digestVerified,
@@ -2083,6 +2470,14 @@ function runSarifBridge(sarifPathInput, repoRoot, opts = {}, deps = {}) {
       findings: ranked,
     },
   };
+}
+
+function runSarifBridge(sarifPathInput, repoRoot, opts = {}, deps = {}) {
+  return runStaticReportBridge(sarifPathInput, repoRoot, opts, deps, 'auto');
+}
+
+function runSemgrepJsonBridge(semgrepPathInput, repoRoot, opts = {}, deps = {}) {
+  return runStaticReportBridge(semgrepPathInput, repoRoot, opts, deps, 'semgrep-json');
 }
 
 function runCveCheck(repoRoot, opts = {}, deps = {}) {
@@ -2190,7 +2585,7 @@ function capCompactJson(payload, maxBytes = MAX_STDOUT_BYTES) {
   if (originalBytes <= limit) return full;
 
   const base = {};
-  const scalarKeys = ['status', 'mode', 'enclave', 'sarifVersion', 'dataset', 'hint', 'fullReport'];
+  const scalarKeys = ['status', 'mode', 'enclave', 'sarifVersion', 'semgrepVersion', 'dataset', 'hint', 'fullReport'];
   for (const k of scalarKeys) {
     if (safePayload[k] !== undefined) {
       if (k === 'fullReport' && typeof safePayload[k] === 'string') {
@@ -2275,6 +2670,7 @@ function parseCliArgs(argv) {
   const parsed = {
     help: false,
     sarif: null,
+    semgrepJson: null,
     cve: false,
     repo: null,
     out: null,
@@ -2328,6 +2724,12 @@ function parseCliArgs(argv) {
         i = res.nextIdx;
         break;
       }
+      case '--semgrep-json': {
+        const res = takeValue(flag, inlineVal, i);
+        parsed.semgrepJson = res.value;
+        i = res.nextIdx;
+        break;
+      }
       case '--cve': {
         parsed.cve = true;
         if (inlineVal !== null && inlineVal !== '') parsed.repo = inlineVal;
@@ -2357,15 +2759,17 @@ function parseCliArgs(argv) {
 
 function formatHelp() {
   return [
-    'Usage: node engine/sarif-osv.js <--sarif <path> | --cve [repo-root]> [options]',
+    'Usage: node engine/sarif-osv.js <--sarif <path> | --semgrep-json <path> | --cve [repo-root]> [options]',
     '',
-    'Enclave-safe TinFoil SARIF v2.1.0 remediation bridge and offline OSV/RustSec/GHSA',
+    'Enclave-safe SARIF v2.1.0 / Semgrep JSON remediation bridge and offline OSV/RustSec/GHSA',
     '+ CISA KEV/EPSS CVE checker (zero network I/O, stdout <= 8 KiB JSON).',
     'Writes full overflow reports to .local/neckbeard-sarif/ or explicit --out.',
     '',
     'Modes:',
-    '  --sarif <path>          Ingest bounded SARIF v2.1.0 JSON (<= 8 MiB), deduplicate,',
-    '                          and cross-rank on .neckbeard.json [ext]->[int] bridges + KEV/EPSS',
+    '  --sarif <path>          Ingest bounded SARIF v2.1.0 (or auto-detected Semgrep) JSON (<= 8 MiB),',
+    '                          deduplicate, extract codeFlows/dataflow_trace taint paths, and cross-rank',
+    '                          on .neckbeard.json direct/indirect bridges + KEV/EPSS',
+    '  --semgrep-json <path>   Ingest bounded Semgrep --json output (<= 8 MiB) including extra.dataflow_trace',
     '  --cve [repo-root]       Match local lockfiles (package-lock.json, Cargo.lock,',
     '                          requirements.txt <= 4 MiB) offline against $CREW_CONFIG_DIR/datasets/',
     '',
@@ -2394,12 +2798,18 @@ function runSarifOsv(argv, deps = {}) {
   if (opts.help) {
     return { exitCode: 0, text: formatHelp() + '\n' };
   }
-  if (!opts.sarif && !opts.cve) {
-    throw new Error('Missing mode flag: specify --sarif <path>, --cve [repo-root], or both');
+  if (!opts.sarif && !opts.semgrepJson && !opts.cve) {
+    throw new Error('Missing mode flag: specify --sarif <path>, --semgrep-json <path>, --cve [repo-root], or combine them');
+  }
+  if (opts.sarif && opts.semgrepJson) {
+    throw new Error('Specify either --sarif <path> or --semgrep-json <path>, not both');
   }
 
   const resolvedRepoRoot = validateRepoRoot(opts.repo || cwd);
-  const mode = opts.sarif && opts.cve ? 'sarif-cve' : (opts.sarif ? 'sarif' : 'cve');
+  const hasStaticReport = Boolean(opts.sarif || opts.semgrepJson);
+  const mode = hasStaticReport && opts.cve
+    ? (opts.semgrepJson ? 'semgrep-cve' : 'sarif-cve')
+    : (opts.semgrepJson ? 'semgrep-json' : (opts.sarif ? 'sarif' : 'cve'));
 
   // Validate explicit --out and default .local/neckbeard-sarif/ path upfront (fail-closed on symlinks).
   const artifact = validateOutPath(resolvedRepoRoot, mode, opts.out, nowDate, env);
@@ -2407,13 +2817,17 @@ function runSarifOsv(argv, deps = {}) {
   let runResult;
   if (mode === 'sarif') {
     runResult = runSarifBridge(opts.sarif, resolvedRepoRoot, opts, { env, cwd });
+  } else if (mode === 'semgrep-json') {
+    runResult = runSemgrepJsonBridge(opts.semgrepJson, resolvedRepoRoot, opts, { env, cwd });
   } else if (mode === 'cve') {
     runResult = runCveCheck(resolvedRepoRoot, opts, { env, cwd });
   } else {
-    const sarifRes = runSarifBridge(opts.sarif, resolvedRepoRoot, opts, { env, cwd });
+    const reportRes = opts.semgrepJson
+      ? runSemgrepJsonBridge(opts.semgrepJson, resolvedRepoRoot, opts, { env, cwd })
+      : runSarifBridge(opts.sarif, resolvedRepoRoot, opts, { env, cwd });
     const cveRes = runCveCheck(resolvedRepoRoot, opts, { env, cwd });
     const combinedFindings = [
-      ...(Array.isArray(sarifRes.payload.findings) ? sarifRes.payload.findings : []),
+      ...(Array.isArray(reportRes.payload.findings) ? reportRes.payload.findings : []),
       ...(Array.isArray(cveRes.payload.findings) ? cveRes.payload.findings : []),
     ];
     combinedFindings.sort((a, b) => (
@@ -2421,11 +2835,13 @@ function runSarifOsv(argv, deps = {}) {
       (Number(Boolean(b.inKev)) - Number(Boolean(a.inKev))) ||
       (Number(Boolean(b.highEpss)) - Number(Boolean(a.highEpss))) ||
       (Number(Boolean(b.onBoundaryBridge)) - Number(Boolean(a.onBoundaryBridge))) ||
+      (Number(Boolean(b.onIndirectBridge)) - Number(Boolean(a.onIndirectBridge))) ||
+      (Number(Boolean(b.taintFlow)) - Number(Boolean(a.taintFlow))) ||
       ((SEVERITY_RANK[b.severity] || 0) - (SEVERITY_RANK[a.severity] || 0))
     ));
     const summary = {
       ...summarizeFindings(combinedFindings),
-      sarifFindings: Array.isArray(sarifRes.payload.findings) ? sarifRes.payload.findings.length : 0,
+      sarifFindings: Array.isArray(reportRes.payload.findings) ? reportRes.payload.findings.length : 0,
       cveFindings: Array.isArray(cveRes.payload.findings) ? cveRes.payload.findings.length : 0,
       cveDatasetStatus: cveRes.payload.status === 'dataset-not-synced' ? 'dataset-not-synced' : 'synced',
     };
@@ -2437,9 +2853,9 @@ function runSarifOsv(argv, deps = {}) {
       exitCode: failed ? 1 : 0,
       payload: {
         status: failed ? 'fail' : 'ok',
-        mode: 'sarif-cve',
+        mode,
         enclave: isEnclaveEnabled(opts, env),
-        kevEpss: sarifRes.payload.kevEpss,
+        kevEpss: reportRes.payload.kevEpss,
         summary,
         findings: combinedFindings,
       },
@@ -2508,6 +2924,9 @@ module.exports = {
   loadOsvAdvisoryIndex,
   extractBoundaryBridgeIndex,
   parseSarifDocument,
+  isSemgrepJsonDocument,
+  extractSemgrepTaintFlow,
+  parseSemgrepJsonDocument,
   normalizeSarifFile,
   parsePackageLock,
   parseCargoLock,
@@ -2517,6 +2936,7 @@ module.exports = {
   isVersionAffected,
   crossRankFindings,
   runSarifBridge,
+  runSemgrepJsonBridge,
   runCveCheck,
   capCompactJson,
   parseCliArgs,

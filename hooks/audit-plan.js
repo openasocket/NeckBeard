@@ -17,6 +17,7 @@ const {
   isUncapped,
   resolveFileCap,
   formatCapNotice,
+  parseIndirectBridgeEntry,
   readProjectConfig,
   extractPeerSecurityFindingFiles,
 } = require('./surface');
@@ -368,6 +369,22 @@ function collectRiskSignals(rootReal, env = process.env) {
     }
   }
 
+  const indirectBridgeFiles = new Map();
+  if (cfg && cfg.architecture && Array.isArray(cfg.architecture.indirectBridges)) {
+    for (const rawEntry of cfg.architecture.indirectBridges) {
+      const parsed = parseIndirectBridgeEntry(rawEntry);
+      if (!parsed) continue;
+      for (const chainFile of parsed.chain) {
+        let sinkSet = indirectBridgeFiles.get(chainFile);
+        if (!sinkSet) {
+          sinkSet = new Set();
+          indirectBridgeFiles.set(chainFile, sinkSet);
+        }
+        for (const s of parsed.sinks) sinkSet.add(s);
+      }
+    }
+  }
+
   // Scan .ai-audit/annotations.jsonl for all PRISM risk_score >= 0.60 hits (bounded read, no symlink follow).
   const prismHighFiles = new Map();
   const annFile = path.join(rootReal, '.ai-audit', 'annotations.jsonl');
@@ -411,11 +428,13 @@ function collectRiskSignals(rootReal, env = process.env) {
   } catch { /* no .ai-audit/annotations.jsonl */ }
 
   const peerSecurityFiles = extractPeerSecurityFindingFiles(rootReal, env);
-  return { extFiles, intFiles, extSinks, intSinks, bridgeFiles, prismHighFiles, peerSecurityFiles };
+  return { extFiles, intFiles, extSinks, intSinks, bridgeFiles, indirectBridgeFiles, prismHighFiles, peerSecurityFiles };
 }
 
 function scoreFile(rel, signals) {
   const isBridge = signals.bridgeFiles.has(rel);
+  const indirectSinks = signals.indirectBridgeFiles ? signals.indirectBridgeFiles.get(rel) : null;
+  const isIndirectBridge = Boolean(!isBridge && indirectSinks && indirectSinks.size > 0);
   const prismRisk = signals.prismHighFiles.get(rel) || 0;
   const isPrismHigh = prismRisk >= PRISM_HIGH_THRESHOLD;
   const peerHit = signals.peerSecurityFiles ? signals.peerSecurityFiles.get(rel) || null : null;
@@ -436,6 +455,11 @@ function scoreFile(rel, signals) {
     const intList = [...(signals.intSinks.get(rel) || [])].sort(cmpAscii).join(',');
     reasons.push(`bridge:[ext:${extList || 'ext'}]->[int:${intList || 'int'}]`);
   } else {
+    if (isIndirectBridge) {
+      riskScore += 65;
+      const sinkList = [...indirectSinks].sort(cmpAscii).join(',');
+      reasons.push(`indirect-bridge:[ext]->...->[int:${sinkList || 'int'}]`);
+    }
     if (isExt) { riskScore += 30; reasons.push('boundary:ext'); }
     if (isInt) { riskScore += 20; reasons.push('boundary:int'); }
   }
@@ -450,9 +474,10 @@ function scoreFile(rel, signals) {
   return {
     riskScore,
     isBridge,
+    isIndirectBridge,
     prismRisk: isPrismHigh ? prismRisk : 0,
     peerSecurity: peerHit ? { peerId: peerHit.peerId, maxSeverity: peerHit.maxSeverity, verified: peerHit.verified, count: peerHit.count } : null,
-    hasHighRisk: isBridge || isPrismHigh || isPeerHigh,
+    hasHighRisk: isBridge || isIndirectBridge || isPrismHigh || isPeerHigh,
     reasons,
   };
 }
@@ -543,6 +568,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
   // Compute risk metrics and sort chunks highest-risk first, then deterministically by directory & first path.
   const scoredChunks = merged.map((u) => {
     const bridgeFiles = [];
+    const indirectBridgeFiles = [];
     const prismHighFiles = [];
     const peerSecurityFiles = [];
     let maxRiskScore = 0;
@@ -551,6 +577,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
       if (f.riskScore > maxRiskScore) maxRiskScore = f.riskScore;
       totalRiskScore += f.riskScore;
       if (f.isBridge) bridgeFiles.push(f.path);
+      if (f.isIndirectBridge) indirectBridgeFiles.push(f.path);
       if (f.prismRisk >= PRISM_HIGH_THRESHOLD) prismHighFiles.push({ path: f.path, riskScore: f.prismRisk });
       if (f.peerSecurity) peerSecurityFiles.push({ path: f.path, ...f.peerSecurity });
     }
@@ -561,11 +588,13 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
       fileCount: u.files.length,
       bytes: u.bytes,
       oversizedSingleFile: u.oversizedSingleFile,
-      hasHighRisk: bridgeFiles.length > 0 || prismHighFiles.length > 0 || peerSecurityFiles.some((p) => p.maxSeverity === 'critical' || p.maxSeverity === 'high' || p.verified),
+      hasHighRisk: bridgeFiles.length > 0 || indirectBridgeFiles.length > 0 || prismHighFiles.length > 0 || peerSecurityFiles.some((p) => p.maxSeverity === 'critical' || p.maxSeverity === 'high' || p.verified),
       bridgeCount: bridgeFiles.length,
+      indirectBridgeCount: indirectBridgeFiles.length,
       prismHighCount: prismHighFiles.length,
       peerSecurityCount: peerSecurityFiles.length,
       bridgeFiles,
+      indirectBridgeFiles,
       prismHighFiles,
       peerSecurityFiles,
       maxRiskScore,
@@ -578,6 +607,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
     (b.maxRiskScore - a.maxRiskScore) ||
     (b.peerSecurityCount - a.peerSecurityCount) ||
     (b.bridgeCount - a.bridgeCount) ||
+    (b.indirectBridgeCount - a.indirectBridgeCount) ||
     (b.prismHighCount - a.prismHighCount) ||
     (b.totalRiskScore - a.totalRiskScore) ||
     cmpAscii(a.primaryDir, b.primaryDir) ||
@@ -595,9 +625,11 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
     oversizedSingleFile: c.oversizedSingleFile,
     hasHighRisk: c.hasHighRisk,
     bridgeCount: c.bridgeCount,
+    indirectBridgeCount: c.indirectBridgeCount,
     prismHighCount: c.prismHighCount,
     peerSecurityCount: c.peerSecurityCount,
     bridgeFiles: c.bridgeFiles,
+    indirectBridgeFiles: c.indirectBridgeFiles,
     prismHighFiles: c.prismHighFiles,
     peerSecurityFiles: c.peerSecurityFiles,
     maxRiskScore: c.maxRiskScore,
@@ -607,6 +639,7 @@ function partitionIntoChunks(inScopeFiles, opts = {}) {
       size: f.size,
       riskScore: f.riskScore,
       isBridge: f.isBridge,
+      isIndirectBridge: f.isIndirectBridge,
       prismRisk: f.prismRisk,
       peerSecurity: f.peerSecurity,
       reasons: f.reasons,
@@ -739,6 +772,7 @@ function buildAuditPlan(root = process.cwd(), opts = {}) {
   const chunks = partitionIntoChunks(inScopeFiles, { maxChunkFiles, maxChunkBytes });
   const tier = selectTier(inScopeFiles.length, inScopeBytes);
   const bridgeCount = inScopeFiles.filter((f) => f.isBridge).length;
+  const indirectBridgeCount = inScopeFiles.filter((f) => f.isIndirectBridge).length;
   const prismHighCount = inScopeFiles.filter((f) => f.prismRisk >= PRISM_HIGH_THRESHOLD).length;
   const peerSecurityCount = inScopeFiles.filter((f) => Boolean(f.peerSecurity)).length;
   const focus = opts.security ? 'security' : 'all';
@@ -771,6 +805,7 @@ function buildAuditPlan(root = process.cwd(), opts = {}) {
       rejectedFiles: rejectedPaths.length,
       chunkCount: chunks.length,
       bridgeFiles: bridgeCount,
+      indirectBridgeFiles: indirectBridgeCount,
       prismHighFiles: prismHighCount,
       peerSecurityFiles: peerSecurityCount,
     },
@@ -1043,6 +1078,7 @@ function emitPlaybook(plan, outDir, opts = {}) {
       const riskBits = [];
       if (ch.peerSecurityCount > 0) riskBits.push(`${ch.peerSecurityCount} peer-security finding file(s)`);
       if (ch.bridgeCount > 0) riskBits.push(`${ch.bridgeCount} [ext]->[int] bridge(s)`);
+      if (ch.indirectBridgeCount > 0) riskBits.push(`${ch.indirectBridgeCount} multi-hop indirect bridge(s)`);
       if (ch.prismHighCount > 0) riskBits.push(`${ch.prismHighCount} PRISM >= 0.60 hit(s)`);
       const riskLabel = riskBits.length ? ` [HIGH-RISK: ${riskBits.join(', ')}]` : '';
       const reportTarget = `${reportsLabel}/${ch.id}.md`;
@@ -1099,10 +1135,11 @@ function formatPlanText(plan) {
   const t = plan.totals;
   const focusLabel = plan.focus === 'security' ? ', focus: security' : '';
   const peerLabel = t.peerSecurityFiles > 0 ? `, ${t.peerSecurityFiles} peer-security finding file(s)` : '';
+  const indirectLabel = t.indirectBridgeFiles > 0 ? `, ${t.indirectBridgeFiles} multi-hop indirect bridge file(s)` : '';
   const lines = [
     `NeckBeard Audit Plan (${plan.scope}, source: ${plan.source}, tier: ${plan.tier}${focusLabel})`,
     `Tracked: ${t.trackedFiles} files (${formatBytes(t.trackedBytes)}) | In-scope: ${t.inScopeFiles} files (${formatBytes(t.inScopeBytes)}) | Chunks: ${t.chunkCount} (bounds: <= ${plan.bounds.maxChunkFiles} files, <= ${formatBytes(plan.bounds.maxChunkBytes)})`,
-    `Priority risk hits: ${t.bridgeFiles} [ext]->[int] bridge file(s), ${t.prismHighFiles} PRISM >= 0.60 file(s)${peerLabel}`,
+    `Priority risk hits: ${t.bridgeFiles} [ext]->[int] bridge file(s)${indirectLabel}, ${t.prismHighFiles} PRISM >= 0.60 file(s)${peerLabel}`,
     `Not read: ${plan.notRead.summary}`,
     `Not checked: ${plan.notChecked.summary}`,
     `Audit commit: ${(plan.git && plan.git.commit) || '(none)'}`,

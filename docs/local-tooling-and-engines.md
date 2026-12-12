@@ -79,13 +79,13 @@ node engine/risk-diff.js --boundary-diff . --out-of-scope "hooks/guard.js,lib/**
 
 ---
 
-## 3. SARIF Bridge & Offline CVE/KEV/EPSS Checker (`engine/sarif-osv.js`)
+## 3. SARIF / Semgrep JSON Bridge & Offline CVE/KEV/EPSS Checker (`engine/sarif-osv.js`)
 
 Enclave-safe remediation bridge and offline dependency vulnerability checker for [`/neckbeard-audit`](../skills/neckbeard-audit/SKILL.md). Enforces **zero network I/O** at all times (with or without `--enclave` / `CREW_ENCLAVE=1`) and caps stdout at **`<= 8 KiB`** compact JSON (overflow written to `.local/neckbeard-sarif/` or `--out <path>`).
 
-### Mode A: TinFoil SARIF v2.1.0 Remediation Bridge (`--sarif <path>`)
-- Ingests bounded SARIF v2.1.0 JSON (`<= 8 MiB`, symlink-rejected), deduplicates findings by rule/location/fingerprint, and cross-ranks them against:
-  1. `.neckbeard.json` **`[ext]` → `[int]` trust-boundary bridges** (findings touching external-facing bridge files escalate priority).
+### Mode A: SARIF v2.1.0 & Semgrep JSON Remediation Bridge (`--sarif <path>` / `--semgrep-json <path>`)
+- Ingests bounded SARIF v2.1.0 or Semgrep `--json` reports (`<= 8 MiB`, symlink-rejected; `--sarif` auto-detects Semgrep JSON or use explicit `--semgrep-json`), deduplicates findings by rule/location/fingerprint, extracts bounded taint traces (`codeFlows`/`threadFlows` in SARIF, `extra.dataflow_trace` `CliLoc`/`CliCall` in Semgrep JSON), and cross-ranks findings against:
+  1. `.neckbeard.json` **`[ext]` → `[int]` direct and multi-hop indirect trust-boundary bridges** (findings on bridges or with taint flows escalate priority and promote `medium` findings to `Must fix`).
   2. Offline **CISA KEV** (known exploited vulnerabilities) and **EPSS** (`>= 0.70` high-exploit-probability threshold) when synced.
 
 ### Mode B: Offline OSV/RustSec/GHSA & KEV/EPSS CVE Checker (`--cve [repo-root]`)
@@ -100,8 +100,9 @@ Enclave-safe remediation bridge and offline dependency vulnerability checker for
 # Offline CVE check against $CREW_CONFIG_DIR/datasets/
 node engine/sarif-osv.js --cve . --json
 
-# Cross-rank a TinFoil SARIF report against .neckbeard.json boundaries & KEV/EPSS
+# Cross-rank a TinFoil/CodeQL SARIF or Semgrep JSON report against .neckbeard.json direct/indirect bridges & KEV/EPSS
 node engine/sarif-osv.js --sarif path/to/tinfoil.sarif --repo . --fail-on-must-fix --json
+node engine/sarif-osv.js --semgrep-json path/to/semgrep.json --repo . --fail-on-must-fix --json
 ```
 
 ---

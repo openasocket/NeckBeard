@@ -19,7 +19,7 @@ const {
   writeAtomicNoFollow,
 } = require('../lib/fs-safe');
 const { CREW_PIPELINE_ORDER, CREW_STORE_FILES, getDynamicPeerStoreFiles } = require('./ensemble');
-const { findExecutableOnPath } = require('./tooling');
+const { findExecutableOnPath, readLocalCodeGraph } = require('./tooling');
 
 const BUDGET = Number(process.env.NECKBEARD_SURFACE_CHARS || 1500);
 const MAP_BUDGET = Number(process.env.NECKBEARD_MAP_CHARS || 1200);
@@ -153,6 +153,14 @@ const ALLOWED_LOAD_KEYS = new Set([
 const ALLOWED_ARCH_ROLES = new Set([
   'gateway', 'interface', 'service', 'persistence', 'security', 'runtime', 'pipeline', 'core',
 ]);
+const ALLOWED_GRAPH_SOURCES = new Set([
+  'crew-graph', 'propeller-graph', 'rustygraphify', 'regex',
+]);
+const MAX_GRAPH_NODES = 100000;
+const MAX_GRAPH_EDGES = 200000;
+const MAX_INDIRECT_BRIDGES = 16;
+const MAX_INDIRECT_BRIDGE_HOPS = 4;
+const MAX_INDIRECT_BFS_VISITS = 8000;
 
 // Closed enums and validation patterns for optional .neckbeard.json `benchmarks` baselines.
 const ALLOWED_BENCHMARK_TOOLS = new Set(['hyperfine', 'oha', 'k6']);
@@ -511,15 +519,15 @@ function buildSurface(root, opts = {}) {
 // High-precision multi-language boundary sink detectors (JS/TS, Rust, Python, Go, Swift, Java, Ruby)
 // used by buildBoundaryMap() to map a project's real external [ext] and internal [int] architecture.
 const BOUNDARY_DETECTORS = {
-  cliIn: /\b(?:process\.argv|process\.stdin|readInput\s*\(|parseArgs\s*\(|commander\b|yargs\b|argparse\b|sys\.argv\b|click\.(?:command|group)|typer\.Typer|clap::|#\[derive\([^()\n]{0,200}(?:Parser|Subcommand|Args)\b|#\[command\(|std::env::args|env::args(?:_os)?\s*\(|os\.Args\b|flag\.(?:Parse|String|Int|Bool)|cobra\.Command|ParsableCommand)\b/,
+  cliIn: /(?:\b(?:process\.argv|process\.stdin|commander|yargs|argparse|sys\.argv|click\.(?:command|group)|typer\.Typer|std::env::args|os\.Args|flag\.(?:Parse|String|Int|Bool)|cobra\.Command|ParsableCommand)\b|\b(?:readInput|parseArgs|env::args(?:_os)?)\s*\(|\bclap::|#\[derive\([^()\n]{0,200}(?:Parser|Subcommand|Args)\b|#\[command\()/,
   webhookIn: /\b(?:webhook|stripe\.webhooks|verifyWebhook|svix|consumer\.(?:run|subscribe)|on_message\b|kafka|rdkafka|amqp|sqs|pubsub)\b/i,
   httpIn: /\b(?:app|router|server|api|hono|fastify)\.(?:get|post|put|patch|delete|all|use|route)\s*\(|@(?:app|router|bp)\.(?:route|get|post|put|delete|patch)\b|@(?:Get|Post|Put|Delete|Patch|RequestMapping|Controller)\b|\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE)\b|\bhttp\.(?:HandleFunc|ListenAndServe)\b|\baddEventListener\(\s*['"]fetch['"]|\bipcMain\.(?:handle|on)\s*\(|#\[tauri::command\]|\b(?:axum::Router|actix_web|HttpServer::new|warp::Filter|tonic::transport::Server|rocket::build|FastAPI\s*\(|APIRouter\s*\(|gin\.(?:Default|New)|chi\.NewRouter|echo\.New|fiber\.New|WebSocketServer)\b/,
-  httpOut: /\b(?:fetch\s*\(|axios\.(?:get|post|put|delete|request)\s*\(|https?\.request\s*\(|got\s*\(|reqwest::|ureq::|hyper::Client|requests\.(?:get|post|put|delete|request)\s*\(|httpx\.(?:AsyncClient|Client|get|post)|aiohttp\.ClientSession|urllib\.request\.urlopen|http\.(?:Get|Post|NewRequest)\s*\(|URLSession\.shared)\b/,
+  httpOut: /\b(?:(?:fetch|axios\.(?:get|post|put|delete|request)|https?\.request|got|requests\.(?:get|post|put|delete|request)|http\.(?:Get|Post|NewRequest))\s*\(|(?:reqwest|ureq)::|(?:hyper::Client|httpx\.(?:AsyncClient|Client|get|post)|aiohttp\.ClientSession|urllib\.request\.urlopen|URLSession\.shared)\b)/,
   auth: /\b(?:jwt|jsonwebtoken|jose|bcrypt|argon2|scrypt|pbkdf2|passport|set-cookie|setCookie|req\.headers\.authorization|Bearer\s+|oauth2?|oidc|saml|csrf|verifyToken|verify_token|authenticate|authorize|requireAuth|require_auth|checkPermission|hasPermission|api[_-]?key|ed25519_dalek|VerifyingKey|SigningKey|cosign|dsse|timingSafeEqual)\b/i,
   sql: /\b(?:SELECT[ \t]+[^\n;]{1,200}[ \t]+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE)\b|\b(?:rusqlite|sqlx::|diesel::|sea_orm|better-sqlite3|sqlite3|prisma\.|drizzle|knex|sequelize|sqlalchemy|cursor\.execute|Connection::open)\b/i,
   fs: /\b(?:fs\.(?:readFile|writeFile|appendFile|open|unlink|rm|cp|mkdir|readdir|stat|lstat|realpath|exists)(?:Sync)?|readFileSync|writeFileSync|appendFileSync|existsSync|mkdirSync|readdirSync|unlinkSync|rmSync|cpSync|realpathSync|createReadStream|createWriteStream|std::fs::|tokio::fs::|fs::(?:read_to_string|read|write|OpenOptions|create_dir|remove_file|remove_dir|copy|rename)|File::(?:open|create)|NamedTempFile|Path\([^()\n]{1,200}\)\.(?:read_text|write_text|read_bytes|write_bytes|open)|shutil\.(?:copy|rmtree|move)|os\.(?:ReadFile|WriteFile|OpenFile|Create|RemoveAll)|ioutil\.(?:ReadFile|WriteFile))\b/,
-  serde: /\b(?:JSON\.parse\s*\(|serde_json::(?:from_str|from_slice|from_reader|from_value)|toml::from_str|serde_yaml::from_|bincode::deserialize|yaml\.(?:load|safe_load)|pickle\.loads?|marshal\.loads|ObjectInputStream|unserialize\s*\(|XMLParser|DOMParser|xml2js|prost::Message)\b/,
-  proc: /\b(?:child_process|exec(?:File)?Sync\s*\(|spawn(?:Sync)?\s*\(|execFile\s*\(|std::process::Command|tokio::process::Command|Command::new\s*\(|subprocess\.(?:run|Popen|call|check_output)|os\.system\s*\(|os\.popen\s*\(|exec\.Command\s*\(|Runtime\.getRuntime\(\)\.exec|\beval\s*\(|new Function\s*\()\b/,
+  serde: /\b(?:(?:JSON\.parse|unserialize)\s*\(|serde_yaml::from_|(?:serde_json::(?:from_str|from_slice|from_reader|from_value)|toml::from_str|bincode::deserialize|yaml\.(?:load|safe_load)|pickle\.loads?|marshal\.loads|ObjectInputStream|XMLParser|DOMParser|xml2js|prost::Message)\b)/,
+  proc: /\b(?:(?:exec(?:File)?Sync|spawn(?:Sync)?|execFile|Command::new|os\.system|os\.popen|exec\.Command|eval|new Function)\s*\(|(?:child_process|std::process::Command|tokio::process::Command|subprocess\.(?:run|Popen|call|check_output)|Runtime\.getRuntime\(\)\.exec)\b)/,
   crypto: /\b(?:createHash|createHmac|createCipher(?:iv)?|createDecipher(?:iv)?|crypto\.subtle|crypto\.(?:sign|verify|randomBytes)|sha2::|Sha256|Sha512|ed25519_dalek|hmac::|ring::|aes_gcm|chacha20poly1305|rustls|hashlib\.(?:sha256|sha512|blake2b|md5|sha1)|hmac\.new|crypto\/(?:sha256|ed25519|hmac|tls|aes))\b/,
   env: /\b(?:process\.env(?:\.[A-Za-z0-9_]+|\[)|os\.environ\b|os\.getenv\s*\(|std::env::(?:var|var_os|vars)|env::(?:var|var_os)\s*\(|os\.Getenv\s*\(|dotenv)\b/,
   ai: /\b(?:anthropic|openai|gemini|messages\.create\s*\(|chat\.completions|tool_use|function_call|McpServer|mcp_schemas|langchain|additionalContext|hookSpecificOutput|embedder|candle_)\b/i,
@@ -608,7 +616,247 @@ function moduleNameForRelPath(relPath) {
   return parts[0];
 }
 
-// Quantifies project module architecture, boundary density, cross-boundary bridges, and inter-module import/data flows.
+function normalizeGraphFilePath(rawFile, resolvedRoot) {
+  if (typeof rawFile !== 'string') return null;
+  let cleaned = rawFile.trim();
+  if (!cleaned || cleaned.includes('\0') || /[\r\n]/.test(cleaned)) return null;
+  cleaned = cleaned.replace(/\\/g, '/');
+  if (path.isAbsolute(cleaned) || /^[A-Za-z]:\//.test(cleaned)) {
+    const abs = path.resolve(cleaned);
+    const rel = path.relative(resolvedRoot, abs);
+    if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      return null;
+    }
+    cleaned = rel.split(path.sep).join('/');
+  }
+  const norm = path.posix.normalize(cleaned).replace(/^(?:\.\/)+/, '');
+  if (!isSafeRepoRelPath(norm)) return null;
+  if (/^(?:Users|home|private|var|tmp|etc)(?:\/|$)/.test(norm) || /(^|\/)\.env/i.test(norm)) return null;
+  return norm;
+}
+
+function resolveRelativeImportFile(fromFile, spec, knownFiles) {
+  if (!fromFile || !spec || !knownFiles || knownFiles.size === 0) return null;
+  const dir = path.posix.dirname(fromFile);
+  const base = path.posix.normalize(path.posix.join(dir, spec));
+  if (!base || base === '.' || base.startsWith('..')) return null;
+  const candidates = [
+    base,
+    `${base}.js`,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.jsx`,
+    `${base}.mjs`,
+    `${base}.cjs`,
+    `${base}/index.js`,
+    `${base}/index.ts`,
+    `${base}/index.tsx`,
+    `${base}/index.mjs`,
+  ];
+  if (base.endsWith('.js')) {
+    const stem = base.slice(0, -3);
+    candidates.push(`${stem}.ts`, `${stem}.tsx`);
+  }
+  for (const cand of candidates) {
+    if (cand !== fromFile && knownFiles.has(cand)) return cand;
+  }
+  return null;
+}
+
+function loadCodeGraphFileEdges(root, knownFiles, opts = {}) {
+  if (opts && opts.useCodeGraph === false) return null;
+  const resolvedRoot = path.resolve(root);
+  let graph;
+  try {
+    graph = readLocalCodeGraph(resolvedRoot);
+  } catch {
+    return null;
+  }
+  if (!graph || !Array.isArray(graph.edges)) return null;
+
+  const nodeIdToFile = new Map();
+  const nodeLimit = Math.min(Array.isArray(graph.nodes) ? graph.nodes.length : 0, MAX_GRAPH_NODES);
+  for (let i = 0; i < nodeLimit; i += 1) {
+    const n = graph.nodes[i];
+    if (!n || typeof n !== 'object') continue;
+    const norm = normalizeGraphFilePath(n.file || n.id, resolvedRoot);
+    if (!norm) continue;
+    if (typeof n.id === 'string' && n.id) nodeIdToFile.set(n.id, norm);
+    nodeIdToFile.set(norm, norm);
+  }
+
+  const adj = new Map();
+  let edgeCount = 0;
+  const edgeLimit = Math.min(graph.edges.length, MAX_GRAPH_EDGES);
+  for (let i = 0; i < edgeLimit; i += 1) {
+    const e = graph.edges[i];
+    if (!e || typeof e !== 'object') continue;
+    const rawFrom = nodeIdToFile.get(e.from) || e.from;
+    const rawTo = nodeIdToFile.get(e.to) || e.to;
+    const fromFile = normalizeGraphFilePath(rawFrom, resolvedRoot);
+    const toFile = normalizeGraphFilePath(rawTo, resolvedRoot);
+    if (!fromFile || !toFile || fromFile === toFile) continue;
+    if (knownFiles && (!knownFiles.has(fromFile) || !knownFiles.has(toFile))) continue;
+    let set = adj.get(fromFile);
+    if (!set) {
+      set = new Set();
+      adj.set(fromFile, set);
+    }
+    if (!set.has(toFile)) {
+      set.add(toFile);
+      edgeCount += 1;
+    }
+  }
+
+  const sourceKind = ALLOWED_GRAPH_SOURCES.has(graph.sourceKind) ? graph.sourceKind : 'crew-graph';
+  return { sourceKind, adj, edgeCount };
+}
+
+function computeIndirectBridges(extFilesMap, intFilesMap, fileAdj, opts = {}) {
+  if (!extFilesMap || !intFilesMap || !fileAdj || extFilesMap.size === 0 || intFilesMap.size === 0 || fileAdj.size === 0) {
+    return { indirectBridgeCount: 0, indirectBridges: [] };
+  }
+  const maxHops = Number.isInteger(opts.maxIndirectHops) && opts.maxIndirectHops > 0
+    ? Math.min(opts.maxIndirectHops, 6)
+    : MAX_INDIRECT_BRIDGE_HOPS;
+  const maxBridges = Number.isInteger(opts.maxIndirectBridges) && opts.maxIndirectBridges > 0
+    ? Math.min(opts.maxIndirectBridges, 64)
+    : MAX_INDIRECT_BRIDGES;
+  const maxVisits = Number.isInteger(opts.maxBfsVisits) && opts.maxBfsVisits > 0
+    ? Math.min(opts.maxBfsVisits, 50000)
+    : MAX_INDIRECT_BFS_VISITS;
+
+  const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const sources = [];
+  for (const [file, extTags] of extFilesMap.entries()) {
+    let hasRuntimeExt = false;
+    for (const tag of extTags) {
+      if (tag !== 'ci') { hasRuntimeExt = true; break; }
+    }
+    if (hasRuntimeExt && fileAdj.has(file)) sources.push(file);
+  }
+  sources.sort((a, b) => {
+    const aDirect = intFilesMap.has(a) ? 1 : 0;
+    const bDirect = intFilesMap.has(b) ? 1 : 0;
+    return (aDirect - bDirect) || cmp(a, b);
+  });
+
+  const sortedNeighborsCache = new Map();
+  const getNeighbors = (node) => {
+    let list = sortedNeighborsCache.get(node);
+    if (!list) {
+      const set = fileAdj.get(node);
+      list = set ? [...set].sort(cmp) : [];
+      sortedNeighborsCache.set(node, list);
+    }
+    return list;
+  };
+
+  let totalVisits = 0;
+  const perSourceBudget = Math.max(128, Math.floor(maxVisits / Math.max(1, sources.length)));
+  const found = [];
+  const seenPairs = new Set();
+
+  for (const src of sources) {
+    if (totalVisits >= maxVisits) break;
+    const srcLocalSinks = intFilesMap.get(src) || null;
+    const isPureSrc = !srcLocalSinks || srcLocalSinks.size === 0;
+    const qNodes = [src];
+    const qDepths = [0];
+    let head = 0;
+    let srcVisits = 0;
+    const parent = new Map([[src, null]]);
+
+    while (head < qNodes.length && totalVisits < maxVisits && srcVisits < perSourceBudget) {
+      const curNode = qNodes[head];
+      const curDepth = qDepths[head];
+      head += 1;
+      totalVisits += 1;
+      srcVisits += 1;
+      if (curDepth >= maxHops) continue;
+      const neighbors = getNeighbors(curNode);
+      for (const next of neighbors) {
+        if (parent.has(next)) continue;
+        parent.set(next, curNode);
+        const nextDepth = curDepth + 1;
+        const dstSinkSet = intFilesMap.get(next);
+        if (dstSinkSet && dstSinkSet.size > 0) {
+          const dstSinks = [...dstSinkSet].filter((s) => ALLOWED_SINKS.has(s)).sort(cmp);
+          const relevantSinks = isPureSrc
+            ? dstSinks
+            : dstSinks.filter((s) => !srcLocalSinks.has(s));
+          if (relevantSinks.length > 0) {
+            const pairKey = `${src}\0${next}`;
+            if (!seenPairs.has(pairKey)) {
+              seenPairs.add(pairKey);
+              const chain = [];
+              let p = next;
+              while (p !== null && chain.length <= maxHops + 1) {
+                chain.push(p);
+                p = parent.get(p);
+              }
+              chain.reverse();
+              found.push({
+                pure: isPureSrc ? 1 : 0,
+                hops: nextDepth,
+                entry: `${chain.join('->')}:${relevantSinks.join(',')}`,
+              });
+            }
+          }
+        }
+        if (nextDepth < maxHops) {
+          qNodes.push(next);
+          qDepths.push(nextDepth);
+        }
+      }
+    }
+  }
+
+  found.sort((a, b) => (b.pure - a.pure) || (a.hops - b.hops) || cmp(a.entry, b.entry));
+  return {
+    indirectBridgeCount: found.length,
+    indirectBridges: found.slice(0, maxBridges).map((x) => x.entry),
+  };
+}
+
+function parseIndirectBridgeEntry(entry) {
+  if (typeof entry !== 'string') return null;
+  const trimmed = entry.trim();
+  if (!trimmed || trimmed.length > 512 || SENSITIVE_TEXT.test(trimmed) || findSensitiveMatch(trimmed)) {
+    SENSITIVE_TEXT.lastIndex = 0;
+    return null;
+  }
+  SENSITIVE_TEXT.lastIndex = 0;
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx <= 0 || colonIdx === trimmed.length - 1) return null;
+  const rawChain = trimmed.slice(0, colonIdx);
+  const rawSinks = trimmed.slice(colonIdx + 1);
+  const parts = rawChain.split('->').map((p) => p.trim());
+  if (parts.length < 2 || parts.length > 7) return null;
+  const chain = [];
+  const seen = new Set();
+  for (const rawPart of parts) {
+    const norm = path.posix.normalize(rawPart.replace(/\\/g, '/')).replace(/^(?:\.\/)+/, '');
+    if (!isSafeRepoRelPath(norm)) return null;
+    if (/^(?:Users|home|private|var|tmp|etc)(?:\/|$)/.test(norm) || /(^|\/)\.env/i.test(norm)) return null;
+    if (seen.has(norm)) return null;
+    seen.add(norm);
+    chain.push(norm);
+  }
+  const sinks = [...new Set(rawSinks.split(',').map((s) => s.trim()).filter((s) => ALLOWED_SINKS.has(s)))].sort();
+  if (sinks.length === 0 || sinks.length > 8) return null;
+  return {
+    chain,
+    source: chain[0],
+    target: chain[chain.length - 1],
+    hops: chain.length - 1,
+    sinks,
+    normalized: `${chain.join('->')}:${sinks.join(',')}`,
+  };
+}
+
+// Quantifies project module architecture, boundary density, cross-boundary bridges, inter-module flows,
+// and multi-hop [ext] -> ... -> [int] indirect bridges (via crew-graph when present, with regex fallback).
 function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 24, opts = {}) {
   if (typeof maxModules === 'object' && maxModules !== null) {
     opts = maxModules;
@@ -625,13 +873,27 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
     (a, b) => (a < b ? -1 : a > b ? 1 : 0)
   );
   const files = scan.files;
+  const knownFiles = new Set(files);
   const modStats = new Map();
   const knownModules = new Set();
   const flowSet = new Set();
+  const fileAdj = new Map();
+  const extFilesMap = new Map();
+  const intFilesMap = new Map();
   const relImportRe = /(?:require\s*\(\s*['"](\.[^'"]+)['"]\s*\)|from\s+['"](\.[^'"]+)['"])/g;
   const rustImportRe = /\buse\s+crate::([a-zA-Z0-9_]+)/g;
   let boundaryFileCount = 0;
   let totalBridges = 0;
+
+  const addFileEdge = (fromFile, toFile) => {
+    if (!fromFile || !toFile || fromFile === toFile) return;
+    let set = fileAdj.get(fromFile);
+    if (!set) {
+      set = new Set();
+      fileAdj.set(fromFile, set);
+    }
+    set.add(toFile);
+  };
 
   // Pass 1: discover module names from file paths (zero file reads, zero retained file bodies)
   for (const f of files) {
@@ -649,6 +911,22 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
     }
   }
 
+  // Optional 25-language dependency edges from .crew/graph.json (or legacy graph stores), fail-closed.
+  const codeGraph = loadCodeGraphFileEdges(root, knownFiles, opts);
+  const graphSource = codeGraph && codeGraph.edgeCount > 0 ? codeGraph.sourceKind : 'regex';
+  if (codeGraph) {
+    for (const [fromFile, targets] of codeGraph.adj.entries()) {
+      const fromMod = moduleNameForRelPath(fromFile);
+      for (const toFile of targets) {
+        addFileEdge(fromFile, toFile);
+        const toMod = moduleNameForRelPath(toFile);
+        if (fromMod && toMod && fromMod !== toMod && knownModules.has(fromMod) && knownModules.has(toMod)) {
+          flowSet.add(`${fromMod}->${toMod}`);
+        }
+      }
+    }
+  }
+
   // Pass 2: stream files one at a time within cumulative byte & wall-clock budgets
   const maxTotalBytes = Number.isFinite(opts.maxTotalBytes) && opts.maxTotalBytes > 0 ? opts.maxTotalBytes : MAX_TOTAL_SCAN_BYTES;
   const deadline = Date.now() + (Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_SCAN_TIMEOUT_MS);
@@ -663,6 +941,7 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
       ms.boundaryFiles += 1;
       boundaryFileCount += 1;
       ms.ext.add('ci');
+      extFilesMap.set(f, new Set(['ci']));
       continue;
     }
     if (/\.(?:yml|yaml)$/.test(f)) continue;
@@ -676,22 +955,26 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
     } catch { continue; }
     totalBytes += Buffer.byteLength(text, 'utf8');
 
-    let hasExt = false;
-    let hasInt = false;
-    if (BOUNDARY_DETECTORS.httpIn.test(text)) { ms.ext.add('http-in'); hasExt = true; }
-    if (BOUNDARY_DETECTORS.cliIn.test(text)) { ms.ext.add('cli-in'); hasExt = true; }
-    if (BOUNDARY_DETECTORS.webhookIn.test(text)) { ms.ext.add('webhook-in'); hasExt = true; }
-    if (BOUNDARY_DETECTORS.httpOut.test(text)) { ms.ext.add('http-out'); hasExt = true; }
+    const fileExt = new Set();
+    const fileInt = new Set();
+    if (BOUNDARY_DETECTORS.httpIn.test(text)) { ms.ext.add('http-in'); fileExt.add('http-in'); }
+    if (BOUNDARY_DETECTORS.cliIn.test(text)) { ms.ext.add('cli-in'); fileExt.add('cli-in'); }
+    if (BOUNDARY_DETECTORS.webhookIn.test(text)) { ms.ext.add('webhook-in'); fileExt.add('webhook-in'); }
+    if (BOUNDARY_DETECTORS.httpOut.test(text)) { ms.ext.add('http-out'); fileExt.add('http-out'); }
 
-    if (BOUNDARY_DETECTORS.auth.test(text)) { ms.int.add('auth'); hasInt = true; }
-    if (BOUNDARY_DETECTORS.sql.test(text)) { ms.int.add('sql'); hasInt = true; }
-    if (BOUNDARY_DETECTORS.fs.test(text)) { ms.int.add('fs'); hasInt = true; }
-    if (BOUNDARY_DETECTORS.serde.test(text)) { ms.int.add('serde'); hasInt = true; }
-    if (BOUNDARY_DETECTORS.proc.test(text)) { ms.int.add('proc'); hasInt = true; }
-    if (BOUNDARY_DETECTORS.crypto.test(text)) { ms.int.add('crypto'); hasInt = true; }
-    if (BOUNDARY_DETECTORS.env.test(text)) { ms.int.add('env'); hasInt = true; }
-    if (BOUNDARY_DETECTORS.ai.test(text)) { ms.int.add('ai'); hasInt = true; }
+    if (BOUNDARY_DETECTORS.auth.test(text)) { ms.int.add('auth'); fileInt.add('auth'); }
+    if (BOUNDARY_DETECTORS.sql.test(text)) { ms.int.add('sql'); fileInt.add('sql'); }
+    if (BOUNDARY_DETECTORS.fs.test(text)) { ms.int.add('fs'); fileInt.add('fs'); }
+    if (BOUNDARY_DETECTORS.serde.test(text)) { ms.int.add('serde'); fileInt.add('serde'); }
+    if (BOUNDARY_DETECTORS.proc.test(text)) { ms.int.add('proc'); fileInt.add('proc'); }
+    if (BOUNDARY_DETECTORS.crypto.test(text)) { ms.int.add('crypto'); fileInt.add('crypto'); }
+    if (BOUNDARY_DETECTORS.env.test(text)) { ms.int.add('env'); fileInt.add('env'); }
+    if (BOUNDARY_DETECTORS.ai.test(text)) { ms.int.add('ai'); fileInt.add('ai'); }
 
+    const hasExt = fileExt.size > 0;
+    const hasInt = fileInt.size > 0;
+    if (hasExt) extFilesMap.set(f, fileExt);
+    if (hasInt) intFilesMap.set(f, fileInt);
     if (hasExt || hasInt) {
       ms.boundaryFiles += 1;
       boundaryFileCount += 1;
@@ -707,6 +990,8 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
       if (!spec) continue;
       const targetRel = path.posix.normalize(path.posix.join(dir, spec));
       if (targetRel.startsWith('..')) continue;
+      const resolvedFile = resolveRelativeImportFile(f, spec, knownFiles);
+      if (resolvedFile) addFileEdge(f, resolvedFile);
       const targetMod = moduleNameForRelPath(targetRel);
       if (targetMod && targetMod !== mod && knownModules.has(targetMod)) {
         flowSet.add(`${mod}->${targetMod}`);
@@ -738,16 +1023,20 @@ function buildArchitectureMap(root = process.cwd(), maxModules = 16, maxFlows = 
     .slice(0, Math.max(1, Number(maxModules) || 16));
 
   const modules = sortedMods.map((ms) => `${ms.name}:${classifyRole(ms)}(${ms.files}f,${ms.bridges}b)`);
-  const flows = [...flowSet].slice(0, Math.max(1, Number(maxFlows) || 24));
+  const flows = [...flowSet].sort().slice(0, Math.max(1, Number(maxFlows) || 24));
+  const { indirectBridgeCount, indirectBridges } = computeIndirectBridges(extFilesMap, intFilesMap, fileAdj, opts);
 
   const archResult = {
     fileCount: files.length,
     moduleCount: modStats.size,
     boundaryFileCount,
     bridgeCount: totalBridges,
+    indirectBridgeCount,
     flowCount: flowSet.size,
+    graphSource,
     modules,
     flows,
+    ...(indirectBridges.length > 0 ? { indirectBridges } : {}),
   };
   if (scan.truncated) {
     archResult.truncated = true;
@@ -875,14 +1164,32 @@ function sanitizeArchitecture(raw) {
     }
   }
 
+  const indirectBridges = [];
+  if (Array.isArray(raw.indirectBridges)) {
+    for (const item of raw.indirectBridges) {
+      const parsed = parseIndirectBridgeEntry(item);
+      if (!parsed) continue;
+      if (!indirectBridges.includes(parsed.normalized) && indirectBridges.length < MAX_INDIRECT_BRIDGES) {
+        indirectBridges.push(parsed.normalized);
+      }
+    }
+  }
+
+  const rawSource = typeof raw.graphSource === 'string' ? raw.graphSource.trim().toLowerCase() : '';
+  const graphSource = ALLOWED_GRAPH_SOURCES.has(rawSource) ? rawSource : null;
+  const indirectBridgeCount = Math.max(toInt(raw.indirectBridgeCount), indirectBridges.length);
+
   return {
     fileCount: toInt(raw.fileCount),
     moduleCount: toInt(raw.moduleCount) || modules.length,
     boundaryFileCount: toInt(raw.boundaryFileCount),
     bridgeCount: toInt(raw.bridgeCount),
+    ...(indirectBridgeCount > 0 ? { indirectBridgeCount } : {}),
     flowCount: toInt(raw.flowCount) || flows.length,
+    ...(graphSource ? { graphSource } : {}),
     modules,
     flows,
+    ...(indirectBridges.length > 0 ? { indirectBridges } : {}),
   };
 }
 
@@ -1299,7 +1606,8 @@ function formatProjectContext(root = process.cwd(), env = process.env, opts = {}
     : buildArchitectureMap(root, 16, 24, scanOpts));
   if (arch && arch.modules && arch.modules.length > 0) {
     const flowPart = arch.flows && arch.flows.length > 0 ? ` | flows:${arch.flows.slice(0, 4).join(',')}` : '';
-    lines.push(`Arch Map [${arch.moduleCount} mods · ${arch.bridgeCount} bridges] ${arch.modules.slice(0, 4).join(',')}${flowPart}`);
+    const indirectPart = arch.indirectBridgeCount > 0 ? ` · ${arch.indirectBridgeCount} indirect` : '';
+    lines.push(`Arch Map [${arch.moduleCount} mods · ${arch.bridgeCount} bridges${indirectPart}] ${arch.modules.slice(0, 4).join(',')}${flowPart}`);
   }
 
   if (cfg && cfg.boundaries && flattenBoundaries(cfg.boundaries).length > 0) {
@@ -1653,6 +1961,9 @@ module.exports = {
   buildSurface,
   buildBoundaryMap,
   buildArchitectureMap,
+  loadCodeGraphFileEdges,
+  computeIndirectBridges,
+  parseIndirectBridgeEntry,
   flattenBoundaries,
   diffBoundaryMap,
   detectBoundaryDrift,

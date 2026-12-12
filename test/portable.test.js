@@ -1005,3 +1005,96 @@ test('package.json files allowlist and .github/workflows/ci.yml hygiene', () => 
     );
   }
 });
+
+test('agents/*.md turn caps align with CrewFlashMob v0.8.8 floors and skills/agents have no soft tool-call caps', () => {
+  const CREW_FLASHMOB_HARD_MAX = 500;
+  const CREW_FLASHMOB_READONLY_FLOOR = 350;
+  const SOFT_TOOL_CALL_CAP_RE = /\b(?:at most|no more than|max(?:imum)?|cap(?:ped)? at|limit(?:ed)? to)\s+\d+\s+(?:tool[\s-]*calls?|turns?)\b/i;
+
+  function parseAgentTurnCaps(raw, label) {
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, `${label} must start with YAML frontmatter`);
+    const fm = fmMatch[1];
+    const matches = [...fm.matchAll(/^(maxTurns|max_turns)\s*:\s*(.+?)\s*$/gm)];
+    assert.ok(matches.length >= 1, `${label} must declare maxTurns in YAML frontmatter`);
+    return matches.map((m) => {
+      const key = m[1];
+      const rawVal = m[2];
+      assert.match(rawVal, /^\d+$/, `${label} ${key} must be a positive integer, got "${rawVal}"`);
+      return { key, value: Number(rawVal) };
+    });
+  }
+
+  function validateAgentTurnFloor(raw, label, { isReadOnlyReviewer = false } = {}) {
+    const caps = parseAgentTurnCaps(raw, label);
+    const floor = isReadOnlyReviewer ? CREW_FLASHMOB_READONLY_FLOOR : CREW_FLASHMOB_HARD_MAX;
+    for (const { key, value } of caps) {
+      assert.ok(
+        value >= floor,
+        `${label} ${key}=${value} is below CrewFlashMob v0.8.8 floor (${floor})`
+      );
+    }
+    return caps;
+  }
+
+  const agentFiles = fs
+    .readdirSync(p('agents'), { withFileTypes: true })
+    .filter((d) => d.isFile() && d.name.endsWith('.md'))
+    .map((d) => `agents/${d.name}`)
+    .sort();
+  assert.ok(agentFiles.length >= 2, `expected >= 2 agent definitions in agents/, got ${agentFiles.length}`);
+
+  const capsByAgent = Object.create(null);
+  for (const rel of agentFiles) {
+    const raw = readText(rel);
+    const caps = validateAgentTurnFloor(raw, rel, { isReadOnlyReviewer: false });
+    capsByAgent[rel] = caps[0].value;
+    assert.strictEqual(
+      SOFT_TOOL_CALL_CAP_RE.test(raw),
+      false,
+      `${rel} must not contain a soft tool-call or turn cap`
+    );
+  }
+  assert.strictEqual(capsByAgent['agents/neckbeard.md'], 500);
+  assert.strictEqual(capsByAgent['agents/neckbeard-reviewer.md'], 500);
+
+  const skillFiles = fs
+    .readdirSync(p('skills'), { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => `skills/${d.name}/SKILL.md`)
+    .sort();
+  assert.ok(skillFiles.length >= 8, `expected >= 8 skills, got ${skillFiles.length}`);
+  for (const rel of skillFiles) {
+    const raw = readText(rel);
+    assert.strictEqual(
+      SOFT_TOOL_CALL_CAP_RE.test(raw),
+      false,
+      `${rel} must not contain a soft tool-call or turn cap`
+    );
+    assert.strictEqual(
+      /^(?:maxTurns|max_turns)\s*:/m.test(raw),
+      false,
+      `${rel} must not hardcode a low turn cap`
+    );
+  }
+
+  // Hostile-input checks: low caps and soft tool-call caps must be rejected
+  assert.throws(
+    () => validateAgentTurnFloor('---\nname: x\nmaxTurns: 30\n---\nbody\n', 'hostile-worker'),
+    /below CrewFlashMob v0\.8\.8 floor \(500\)/
+  );
+  assert.throws(
+    () => validateAgentTurnFloor('---\nname: x\nmaxTurns: 499\n---\nbody\n', 'hostile-worker-edge'),
+    /below CrewFlashMob v0\.8\.8 floor \(500\)/
+  );
+  assert.throws(
+    () => validateAgentTurnFloor('---\nname: x\nmax_turns: 20\n---\nbody\n', 'hostile-reviewer', { isReadOnlyReviewer: true }),
+    /below CrewFlashMob v0\.8\.8 floor \(350\)/
+  );
+  assert.throws(
+    () => validateAgentTurnFloor('---\nname: x\nmaxTurns: 349\n---\nbody\n', 'hostile-reviewer-edge', { isReadOnlyReviewer: true }),
+    /below CrewFlashMob v0\.8\.8 floor \(350\)/
+  );
+  assert.strictEqual(SOFT_TOOL_CALL_CAP_RE.test('Use at most 20 tool calls for this audit.'), true);
+  assert.strictEqual(SOFT_TOOL_CALL_CAP_RE.test('Limit to 25 tool-calls per worker.'), true);
+});

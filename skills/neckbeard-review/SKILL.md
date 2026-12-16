@@ -25,6 +25,14 @@ Review a change against the gates in `skills/neckbeard/SKILL.md` without restati
 7. **Variant search.** For every **Must fix** finding, search the repo for the same pattern elsewhere and list any variants under that finding.
 8. **Fix shape & review loop discipline (`INV-LLM-07`).** Propose the smallest fix at the root, preferring fixes that delete code and hide necessary complexity inside the module. Recommend cross-model-family `neckbeard-reviewer` / `EdgeLord` review whenever `>= 2` model families are available so single-model blind spots get caught. On any rejection, record structured failure context (`Expected · Saw · Fence · Dead Ends[]`) so the builder never retries the same failing approach; hard-cap builder↔reviewer loops at **max 3 rounds**, then halt and escalate via `[CREW-PUSHBACK]`.
 
+## Builder & Review Invariants
+
+- **Static Prepared SQL Only:** Flag any variable or template interpolation inside SQL query strings (`db.prepare`, `.query`, `.exec`); require branching across static pre-prepared statements even for allowlisted sort clauses (**Must fix**).
+- **Public Export Contract & Root-Contained Path Invariants:** Verify preserved existing exported function signatures, plain `Object.prototype` return objects (never `Object.create(null)` unless explicitly required), throw-vs-return error semantics, and fail-closed rejection of untrusted extra arguments. For root-contained relative paths, require normalizing leading slashes relative to the configured root before resolving while rejecting traversal segments (`..`) and canonical/symlink escapes outside the root (**Must fix**).
+- **Clean Workspace & Runner Hygiene:** Flag `.venv/` creation, leftover scratch verification files, Python test invocations missing `PYTHONDONTWRITEBYTECODE=1 python3 -B -m pytest`, or lockfile / compiled `dist/` bundle churn during source-only bugfixes (**Must fix** for workspace/bundle contamination; **Should fix** for runner hygiene).
+- **Ephemeral In-Process Smoke Probes:** Ban foreground-FD background shell `&` daemons in tests or probes; require bounded-timeout in-process `spawn` + `try/finally { proc.kill() }` (**Must fix**).
+- **Modular Decomposition:** Flag handlers or helpers exceeding `<= 50` lines per function, cyclomatic complexity `> 12`, or copy-paste duplication (**Should fix**).
+
 ## On-Demand Local Engines (Optional)
 
 - **Boundary diff & `INV-LLM-06` scope:** run `node <neckbeard-root>/engine/risk-diff.js --boundary-diff` (with `--out-of-scope <csv>` when checking `filesOutOfScope`) to flag unreviewed `+new` trust-boundary expansion and scope drift.

@@ -530,22 +530,29 @@ test('shared description pitch across manifests, README, and hooks/lib.js', () =
   assert.ok(lib.includes('Switch with /neckbeard, $neckbeard, or @neckbeard, then lite, full, paranoid, or off.'));
 });
 
+const MAX_PRIMARY_SKILL_BYTES = 5120;
+const MAX_MICROSPARK_HOOK_BYTES = 480;
+const MAX_SKILL_DESCRIPTION_BYTES = 140;
+
 const REQUIRED_MICROSPARK_TOKENS = [
-  'CREW_MICROSPARK',
-  'CREW_MICROSPARK_STANDALONE',
+  // (a) gate & zero-bloat skip conditions
+  'CREW_MICROSPARK!=off/0',
+  'CREW_MICROSPARK_STANDALONE!=0',
   '$CREW_CONFIG_DIR/microspark.json',
-  'crew-flashmob microspark',
-  'persona-contract',
-  'toggle',
-  '--persona neckbeard',
-  'Wave 1/2',
+  'skip cleanly if off/absent/trivial',
+  // (b) NeckBeard standalone triggers (WHEN to use)
+  'When (Wave 1/2):',
   'negative-control tests',
   'stalled retry',
   'concurrency/parsing',
-  '0-tool check',
-  'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=',
-  'hypothesis=',
-  'check=',
+  // (c) SPARK_HYPOTHESIS | format & toggle command (HOW to use)
+  'crew-flashmob microspark persona-contract|toggle --persona neckbeard',
+  'How: 0-tool check',
+  'partial fail/replay/concurrency/empty',
+  '1-3 SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=<m> | hypothesis=<h> | check=<c>',
+  'on real gaps',
+  // (d) Wave 1 & 2 eligibility
+  'Wave 1/2',
 ];
 
 function validateMicroSparkHook(content, label) {
@@ -555,12 +562,65 @@ function validateMicroSparkHook(content, label) {
   assert.ok(msLines.length >= 1 && msLines.length <= 2, `${label} Micro-Spark hook must be 1..2 lines, got ${msLines.length}`);
   const msText = msLines.join('\n');
   const msBytes = Buffer.byteLength(msText + '\n', 'utf8');
-  assert.ok(msBytes <= 480, `${label} Micro-Spark hook must be <= 480 UTF-8 bytes, got ${msBytes}`);
+  assert.ok(msBytes <= MAX_MICROSPARK_HOOK_BYTES, `${label} Micro-Spark hook must be <= ${MAX_MICROSPARK_HOOK_BYTES} UTF-8 bytes, got ${msBytes}`);
   for (const token of REQUIRED_MICROSPARK_TOKENS) {
     assert.ok(msText.includes(token), `${label} Micro-Spark hook missing required token: ${token}`);
   }
-  assert.match(msText, /skip cleanly/i, `${label} Micro-Spark hook must explicitly skip cleanly when inactive`);
+  assert.match(msText, /\bWave\s+1\/2\b/, `${label} Micro-Spark hook must declare Wave 1/2 eligibility`);
+  assert.doesNotMatch(msText, /\bWave\s*3\b/i, `${label} Micro-Spark hook must not claim Wave 3 eligibility`);
+  assert.match(msText, /skip cleanly\s+if\s+off\/absent\/trivial/i, `${label} Micro-Spark hook must explicitly skip cleanly when off/absent/trivial`);
+  return { msText, msBytes };
 }
+
+function validatePrimarySkillBudgetAndFrontmatter(raw, label) {
+  const skillBytes = Buffer.byteLength(String(raw || ''), 'utf8');
+  assert.ok(skillBytes <= MAX_PRIMARY_SKILL_BYTES, `${label} must stay <= ${MAX_PRIMARY_SKILL_BYTES} UTF-8 bytes, got ${skillBytes}`);
+  const fmMatch = String(raw || '').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  assert.ok(fmMatch, `${label} must start with YAML frontmatter`);
+  assert.match(fmMatch[1], /^disable-model-invocation:\s*true$/m, `${label} must set disable-model-invocation: true`);
+  const descMatch = fmMatch[1].match(/^description:\s*"?(.+?)"?\s*$/m);
+  assert.ok(descMatch, `${label} must declare single-line description`);
+  const descBytes = Buffer.byteLength(descMatch[1], 'utf8');
+  assert.ok(descBytes <= MAX_SKILL_DESCRIPTION_BYTES, `${label} description must be <= ${MAX_SKILL_DESCRIPTION_BYTES} UTF-8 bytes, got ${descBytes}`);
+  return { skillBytes, descBytes };
+}
+
+test('standalone Micro-Spark hook regression contract: gate/zero-bloat skip, triggers, format/toggle, Wave 1/2, and SKILL.md budget/frontmatter', () => {
+  const agents = readText('AGENTS.md');
+  const skill = readText('skills/neckbeard/SKILL.md');
+
+  const agentsHook = validateMicroSparkHook(agents, 'AGENTS.md');
+  const skillHook = validateMicroSparkHook(skill, 'skills/neckbeard/SKILL.md');
+  assert.strictEqual(skillHook.msText, agentsHook.msText, 'skills/neckbeard/SKILL.md and AGENTS.md Micro-Spark hooks must match byte-for-byte');
+  validatePrimarySkillBudgetAndFrontmatter(skill, 'skills/neckbeard/SKILL.md');
+
+  // Zero-bloat: secondary skills must not duplicate the standalone Micro-Spark hook
+  const subSkills = fs
+    .readdirSync(p('skills'), { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== 'neckbeard')
+    .map((d) => `skills/${d.name}/SKILL.md`)
+    .sort();
+  assert.ok(subSkills.length >= 7, `expected >= 7 secondary skills, got ${subSkills.length}`);
+  for (const rel of subSkills) {
+    assert.strictEqual(/CREW_MICROSPARK|SPARK_HYPOTHESIS/.test(readText(rel)), false, `${rel} must not duplicate Micro-Spark hook`);
+  }
+
+  // Hostile-input self-checks: validator must fail closed on every regression class
+  const validHook = skillHook.msText + '\n';
+  assert.throws(() => validateMicroSparkHook('- **Micro-Spark:** ' + 'x'.repeat(470) + '\n', 'hostile-oversized'), /<= 480 UTF-8 bytes/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('CREW_MICROSPARK!=off/0', 'CREW_MICROSPARK'), 'hostile-env-gate'), /missing required token: CREW_MICROSPARK!=off\/0/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('CREW_MICROSPARK_STANDALONE!=0', 'STANDALONE'), 'hostile-gate'), /missing required token: CREW_MICROSPARK_STANDALONE!=0/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('$CREW_CONFIG_DIR/microspark.json', 'config.json'), 'hostile-config'), /missing required token: \$CREW_CONFIG_DIR\/microspark\.json/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('skip cleanly if off/absent/trivial', 'always run'), 'hostile-skip'), /missing required token: skip cleanly if off\/absent\/trivial/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('stalled retry', 'generic bug'), 'hostile-trigger'), /missing required token: stalled retry/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('persona-contract|toggle', 'status'), 'hostile-toggle'), /missing required token: crew-flashmob microspark persona-contract\|toggle --persona neckbeard/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('SPARK_HYPOTHESIS | id=SPK-##', 'HYPOTHESIS'), 'hostile-format'), /missing required token: 1-3 SPARK_HYPOTHESIS/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('Wave 1/2', 'Wave 3'), 'hostile-wave'), /missing required token/);
+  assert.throws(() => validateMicroSparkHook(validHook.replace('assumption failing ', 'Wave 3 '), 'hostile-wave3'), /must not claim Wave 3 eligibility/);
+  assert.throws(() => validatePrimarySkillBudgetAndFrontmatter(skill + 'x'.repeat(MAX_PRIMARY_SKILL_BYTES), 'hostile-skill-size'), /<= 5120 UTF-8 bytes/);
+  assert.throws(() => validatePrimarySkillBudgetAndFrontmatter(skill.replace('disable-model-invocation: true', 'disable-model-invocation: false'), 'hostile-auto-invoke'), /disable-model-invocation: true/);
+  assert.throws(() => validatePrimarySkillBudgetAndFrontmatter(`---\nname: neckbeard\ndescription: "${'a'.repeat(141)}"\ndisable-model-invocation: true\n---\nbody\n`, 'hostile-desc'), /<= 140 UTF-8 bytes/);
+});
 
 test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt bloat, no hardcoded local paths, and .gitignore protection', () => {
   const agents = readText('AGENTS.md');
@@ -613,19 +673,7 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
     }
     assert.match(stText, /disabled/i, `${label} sloptimize pointer must honor disabled opt-out`);
     assert.match(stText, /ordinary/i, `${label} sloptimize pointer must fall back to ordinary commands when inactive`);
-
-    validateMicroSparkHook(content, label);
   }
-
-  // Hostile-input self-checks: oversized (> 480 B) or incomplete Micro-Spark hooks fail closed
-  assert.throws(
-    () => validateMicroSparkHook('- **Micro-Spark:** ' + 'x'.repeat(470) + '\n', 'hostile-oversized-microspark'),
-    /<= 480 UTF-8 bytes/
-  );
-  assert.throws(
-    () => validateMicroSparkHook('- **Micro-Spark:** CREW_MICROSPARK!=off/0\n', 'hostile-incomplete-microspark'),
-    /missing required token/
-  );
 
   // (b) Zero eager full-guide prompt bloat and zero hardcoded local user paths in committed files
   const eagerBloatPatterns = [

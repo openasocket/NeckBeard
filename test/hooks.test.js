@@ -1150,7 +1150,7 @@ test('all 5 hostile guard.js vectors (aiM, aiU, sib, uEs, b64) and .crew.json ar
   assert.ok(!b64CodeReason.includes(GH));
 });
 
-test('unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning, and solo empty SessionStart <= 1100t', () => {
+test('unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning, and solo empty SessionStart <= 1220t', () => {
   const mem = require('../hooks/memory');
   const crewDir = path.join(tmpState(), 'crew-mem');
   const fakeHome = tmpState();
@@ -1165,7 +1165,7 @@ test('unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning, 
     NECKBEARD_SURFACE: '0',
   };
 
-  // Solo empty SessionStart stdout MUST stay <= 1100 tokens
+  // Solo empty SessionStart stdout MUST stay <= 1220 tokens (1100t baseline + <= 120t / 480 B Micro-Spark hook)
   const emptyRun = spawnSync(process.execPath, [path.join(HOOKS, 'session-start.js')], {
     input: JSON.stringify({ session_id: 'EMPTY-SOLO', source: 'startup', cwd: emptyWs }),
     encoding: 'utf8',
@@ -1174,7 +1174,7 @@ test('unified $CREW_CONFIG_DIR 3-Tier Memory, Compartment Wall, Anti-Poisoning, 
   });
   assert.strictEqual(emptyRun.status, 0, emptyRun.stderr);
   const approxTokens = Math.ceil(Buffer.byteLength(emptyRun.stdout, 'utf8') / 4);
-  assert.ok(approxTokens <= 1100, `Solo empty session-start stdout must be <= 1100t, got ${approxTokens}t (${emptyRun.stdout.length} bytes)`);
+  assert.ok(approxTokens <= 1220, `Solo empty session-start stdout must be <= 1220t, got ${approxTokens}t (${emptyRun.stdout.length} bytes)`);
 
   // Tier 1 + Tier 3 memory CRUD & Inspector verbs
   const pref = mem.addMemory('preferences', { summary: 'Prefer explicit argument arrays over shell strings', tags: ['safe', 'proc'] }, {}, env);

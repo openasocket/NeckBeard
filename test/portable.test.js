@@ -530,6 +530,38 @@ test('shared description pitch across manifests, README, and hooks/lib.js', () =
   assert.ok(lib.includes('Switch with /neckbeard, $neckbeard, or @neckbeard, then lite, full, paranoid, or off.'));
 });
 
+const REQUIRED_MICROSPARK_TOKENS = [
+  'CREW_MICROSPARK',
+  'CREW_MICROSPARK_STANDALONE',
+  '$CREW_CONFIG_DIR/microspark.json',
+  'crew-flashmob microspark',
+  'persona-contract',
+  'toggle',
+  '--persona neckbeard',
+  'Wave 1/2',
+  'negative-control tests',
+  'stalled retry',
+  'concurrency/parsing',
+  '0-tool check',
+  'SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=',
+  'hypothesis=',
+  'check=',
+];
+
+function validateMicroSparkHook(content, label) {
+  const msLines = String(content || '')
+    .split('\n')
+    .filter((line) => /Micro-Spark|CREW_MICROSPARK|SPARK_HYPOTHESIS/.test(line));
+  assert.ok(msLines.length >= 1 && msLines.length <= 2, `${label} Micro-Spark hook must be 1..2 lines, got ${msLines.length}`);
+  const msText = msLines.join('\n');
+  const msBytes = Buffer.byteLength(msText + '\n', 'utf8');
+  assert.ok(msBytes <= 480, `${label} Micro-Spark hook must be <= 480 UTF-8 bytes, got ${msBytes}`);
+  for (const token of REQUIRED_MICROSPARK_TOKENS) {
+    assert.ok(msText.includes(token), `${label} Micro-Spark hook missing required token: ${token}`);
+  }
+  assert.match(msText, /skip cleanly/i, `${label} Micro-Spark hook must explicitly skip cleanly when inactive`);
+}
+
 test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt bloat, no hardcoded local paths, and .gitignore protection', () => {
   const agents = readText('AGENTS.md');
   const skill = readText('skills/neckbeard/SKILL.md');
@@ -581,7 +613,19 @@ test('standalone sloptimize & graph-navigation lazy-load contract, zero prompt b
     }
     assert.match(stText, /disabled/i, `${label} sloptimize pointer must honor disabled opt-out`);
     assert.match(stText, /ordinary/i, `${label} sloptimize pointer must fall back to ordinary commands when inactive`);
+
+    validateMicroSparkHook(content, label);
   }
+
+  // Hostile-input self-checks: oversized (> 480 B) or incomplete Micro-Spark hooks fail closed
+  assert.throws(
+    () => validateMicroSparkHook('- **Micro-Spark:** ' + 'x'.repeat(470) + '\n', 'hostile-oversized-microspark'),
+    /<= 480 UTF-8 bytes/
+  );
+  assert.throws(
+    () => validateMicroSparkHook('- **Micro-Spark:** CREW_MICROSPARK!=off/0\n', 'hostile-incomplete-microspark'),
+    /missing required token/
+  );
 
   // (b) Zero eager full-guide prompt bloat and zero hardcoded local user paths in committed files
   const eagerBloatPatterns = [

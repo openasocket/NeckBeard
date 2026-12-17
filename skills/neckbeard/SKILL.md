@@ -32,6 +32,7 @@ Read callers/tests/config/exports. Name the trust boundary this change crosses, 
 - **Review (INV-LLM-07):** Cross-family neckbeard-reviewer/EdgeLord (>= 2 families); max 3 rounds.
 - **SlopTimize:** CREW_SLOPTIMIZE_MODE!=disabled, ST_DISABLED!=1, command -v st -> prefix st, load sloptimize.md ($CREW_SLOPTIMIZE_PROMPT/executiveModel.sloptimizePromptPath/$CREW_CONFIG_DIR/registry.json); else ordinary.
 - **Graph nav:** Cross-file (skip non-code/unconfigured): command -v st crew-graph + test -f .crew/graph.json or st graph stats (--owner neckbeard --respect-owner/crew-flashmob graph refresh), load graph-navigation.md ($CREW_GRAPH_NAVIGATION_PROMPT/executiveModel.graphNavigationPromptPath/$CREW_CONFIG_DIR/registry.json); else skip cleanly.
+- **Micro-Spark:** CREW_MICROSPARK!=off/0, CREW_MICROSPARK_STANDALONE!=0, $CREW_CONFIG_DIR/microspark.json (crew-flashmob microspark persona-contract|toggle --persona neckbeard); skip cleanly if off/absent/trivial. When (Wave 1/2): negative-control tests; stalled retry; concurrency/parsing. How: 0-tool check (assumption failing partial fail/replay/concurrency/empty?) -> 1-3 SPARK_HYPOTHESIS | id=SPK-## | breaks=A#|none | target=<m> | hypothesis=<h> | check=<c> on real gaps.
 
 ## Risk & Git
 A risk: comment may defer a cache or a queue. It may not defer a trust check or a write that can lose data. Levels: lite|full|paranoid|off. Skills: /neckbeard-{review,audit,rerun,debt,map,gain,memory}.

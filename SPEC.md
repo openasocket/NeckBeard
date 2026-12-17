@@ -75,7 +75,7 @@ NeckBeard/
 │   ├── guard.js                       # Fail-closed PreToolUse guard (EL-04 full/paranoid parity)
 │   ├── prompt.js                      # UserPromptSubmit command router (/neckbeard, /larry, /lari, /crew, memory, rerun)
 │   ├── rerun-plan.js                  # Prior-audit mitigation coverage scorer (/neckbeard-rerun)
-│   ├── session-start.js               # Token-budgeted SessionStart context (<= 1100t solo empty; 0B in standby)
+│   ├── session-start.js               # Token-budgeted SessionStart context (<= 1220t solo empty; 0B in standby)
 │   ├── subagent-start.js              # Scoped SubagentStart context propagation
 │   ├── tooling.js                     # Tri-state SlopTimize (st) & CrewGraph (crew-graph) runtime policy + ownership handoff
 │   ├── vibes.js                       # Read-only .ai-audit/ VIBES 5-pillar reader
